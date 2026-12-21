@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -719,7 +720,7 @@ func (d *codexDriver) readStderr(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 256*1024)
 	for sc.Scan() {
-		tail = append(tail, sc.Text())
+		tail = append(tail, stripTerminalANSI(sc.Text()))
 		if len(tail) > 20 {
 			tail = tail[len(tail)-20:]
 		}
@@ -734,6 +735,12 @@ func (d *codexDriver) readStderr(r io.Reader) {
 		}
 		d.mu.Unlock()
 	}
+}
+
+var terminalANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func stripTerminalANSI(s string) string {
+	return terminalANSI.ReplaceAllString(s, "")
 }
 
 // ---- RPC 底座 ----

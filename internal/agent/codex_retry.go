@@ -214,7 +214,7 @@ func codexExecResume(threadID, cwd, model, permMode string, extraEnv []string) (
 		return "", err
 	}
 	recoveryPrompt := "请重新回答刚才的用户请求，只输出最终答案。"
-	args := []string{"exec", "--json", "-C", cwd, "-s", codexSandboxMode(permMode)}
+	args := []string{"exec", "--json", "--skip-git-repo-check", "-C", cwd, "-s", codexSandboxMode(permMode)}
 	if model != "" {
 		args = append(args, "-m", model)
 	}
