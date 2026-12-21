@@ -25,10 +25,14 @@ import (
 //	← 通知 item/started、item/completed(item.type: agentMessage|reasoning|commandExecution|…)
 //	← 请求 item/commandExecution/requestApproval 等 → 答复 {"id":…,"result":{"decision":"accept"|"decline"}}
 type codexDriver struct {
-	mu     sync.Mutex // 保护 stdin 写入与两张 pending map
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
+	mu         sync.Mutex // 保护 stdin 写入与两张 pending map
+	finishMu   sync.Mutex // 同一回合的新旧终态通知串行收尾,避免重复触发 CLI 回退
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdout     io.ReadCloser
+	extraEnv   []string
+	procDone   chan struct{}
+	restarting atomic.Bool
 
 	nextID          int
 	pending         map[int]chan json.RawMessage       // RPC 响应
@@ -58,6 +62,14 @@ type codexDriver struct {
 	// 回合起始时刻(0 = 没在跑):结束时算时长发 turn_duration,与 claude
 	// 的回合统计同款,前端 StatusBar 之外的时间线也看得到每回合耗时。
 	turnStart time.Time
+	// app-server 可能在上游响应格式错误时仍发 turn/completed,但没有
+	// agentMessage。记录本回合是否收到正文,并保留已知的协议错误,避免
+	// 远端只看到“回合完成”而不知道 API 实际没有产出可显示的回答。
+	turnSawAssistant  bool
+	turnSawTool       bool
+	turnProtocolError string
+	turnFallbackDone  bool
+	turnFallbackError string
 	// 重试由 Codex 自身负责,这里只记录终态用于新旧通知去重。
 	turnActive                bool
 	lastFinishedTurn          string
@@ -103,10 +115,6 @@ func codexBin() (string, error) {
 }
 
 func (d *codexDriver) Start(opts StartOpts) error {
-	bin, err := codexBin()
-	if err != nil {
-		return fmt.Errorf("未找到 codex 可执行文件(可用 LR_CODEX_BIN 指定): %w", err)
-	}
 	d.permMode = opts.PermissionMode
 	if d.permMode == "" {
 		d.permMode = PermAsk
@@ -114,11 +122,23 @@ func (d *codexDriver) Start(opts StartOpts) error {
 	d.model = opts.Model
 	d.effort = opts.Effort
 	d.cwd = opts.Cwd
+	d.extraEnv = append([]string(nil), opts.Env...)
+	if err := d.launchAppServer(opts.ResumeID); err != nil {
+		d.Close()
+		return err
+	}
+	return nil
+}
 
+func (d *codexDriver) launchAppServer(resumeID string) error {
+	bin, err := codexBin()
+	if err != nil {
+		return fmt.Errorf("未找到 codex 可执行文件(可用 LR_CODEX_BIN 指定): %w", err)
+	}
 	cmd := exec.Command(bin, "app-server")
-	cmd.Dir = opts.Cwd
+	cmd.Dir = d.cwd
 	cmd.Env = os.Environ()
-	cmd.Env = append(cmd.Env, opts.Env...)
+	cmd.Env = append(cmd.Env, d.extraEnv...)
 	setProcessGroup(cmd)
 	if err := executil.Prepare(cmd); err != nil {
 		return fmt.Errorf("准备 codex app-server 失败: %w", err)
@@ -143,19 +163,17 @@ func (d *codexDriver) Start(opts StartOpts) error {
 	d.mu.Lock()
 	d.cmd = cmd
 	d.stdin = stdin
+	d.procDone = make(chan struct{})
+	procDone := d.procDone
 	d.mu.Unlock()
 
 	go d.readStdout(stdout)
 	go d.readStderr(stderr)
-	go d.waitExit()
+	go d.waitExit(cmd, procDone)
 
 	// 握手同步做:失败即「协议不兼容/没登录」,Create 直接报错,
 	// 会话不落库(设计 4.2:不降级为 PTY,明说不支持)。
-	if err := d.handshake(opts.ResumeID); err != nil {
-		d.Close()
-		return err
-	}
-	return nil
+	return d.handshake(resumeID)
 }
 
 // handshake initialize → thread/start|resume。超时 30s。
@@ -271,6 +289,11 @@ func (d *codexDriver) Send(text string) error {
 	if !previouslyActive {
 		d.lastTurnError = codexTurnError{}
 		d.lastErrorReported = false
+		d.turnSawAssistant = false
+		d.turnSawTool = false
+		d.turnProtocolError = ""
+		d.turnFallbackDone = false
+		d.turnFallbackError = ""
 	}
 	d.turnActive = true
 	d.emit(Event{Kind: KindStatus, Payload: &StatusPayload{State: StatusRunning}})
@@ -628,8 +651,12 @@ func (d *codexDriver) emit(ev Event) {
 	}
 }
 
-func (d *codexDriver) waitExit() {
-	err := d.cmd.Wait()
+func (d *codexDriver) waitExit(cmd *exec.Cmd, procDone chan struct{}) {
+	err := cmd.Wait()
+	close(procDone)
+	if d.restarting.CompareAndSwap(true, false) {
+		return
+	}
 	d.mu.Lock()
 	d.exitErr = err
 	d.stdin = nil
@@ -659,6 +686,34 @@ func (d *codexDriver) waitExit() {
 	d.evMu.Unlock()
 }
 
+// stopAppServerForExec releases the app-server's exclusive thread writer so
+// codex exec can resume the same thread for the Responses recovery turn.
+func (d *codexDriver) stopAppServerForExec() error {
+	d.mu.Lock()
+	cmd, done := d.cmd, d.procDone
+	if cmd == nil || cmd.Process == nil || done == nil {
+		d.mu.Unlock()
+		return fmt.Errorf("Codex app-server 进程未运行")
+	}
+	d.restarting.Store(true)
+	d.mu.Unlock()
+
+	killProcessGroup(cmd)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		d.restarting.Store(false)
+		return fmt.Errorf("停止 Codex app-server 超时")
+	}
+	d.mu.Lock()
+	if d.cmd == cmd {
+		d.cmd = nil
+		d.stdin = nil
+	}
+	d.mu.Unlock()
+	return nil
+}
+
 func (d *codexDriver) readStderr(r io.Reader) {
 	var tail []string
 	sc := bufio.NewScanner(r)
@@ -672,6 +727,11 @@ func (d *codexDriver) readStderr(r io.Reader) {
 	if len(tail) > 0 {
 		d.mu.Lock()
 		d.stderrTail = strings.Join(tail, "\n")
+		for _, line := range tail {
+			if strings.Contains(line, "OutputTextDelta without active item") {
+				d.turnProtocolError = line
+			}
+		}
 		d.mu.Unlock()
 	}
 }
@@ -1078,6 +1138,9 @@ func (d *codexDriver) handleNotification(method string, params json.RawMessage) 
 		case "agent_message_delta", "agent_message_content_delta":
 			// 流式增量:完整 agentMessage 随后 item_completed 落库,增量只广播。
 			if delta := firstNonEmpty(m.Delta, m.Text, m.Message); delta != "" {
+				d.mu.Lock()
+				d.turnSawAssistant = true
+				d.mu.Unlock()
 				d.emit(Event{Kind: KindAssistantDelta, Payload: delta})
 			}
 		case "reasoning_content_delta":
@@ -1153,6 +1216,9 @@ func (d *codexDriver) handleNotification(method string, params json.RawMessage) 
 		}
 		json.Unmarshal(params, &p)
 		if delta := firstNonEmpty(p.Delta, p.Text, p.Message); delta != "" {
+			d.mu.Lock()
+			d.turnSawAssistant = true
+			d.mu.Unlock()
 			d.emit(Event{Kind: KindAssistantDelta, Payload: delta})
 		}
 
@@ -1384,10 +1450,19 @@ func (d *codexDriver) handleItem(verb, itemID string, item *codexItem) {
 	if item == nil || itemID == "" {
 		return
 	}
-	switch normalizeCodexItemType(item.Type) {
+	itemType := normalizeCodexItemType(item.Type)
+	if verb == "started" && itemType != "usermessage" && itemType != "agentmessage" && itemType != "reasoning" {
+		d.mu.Lock()
+		d.turnSawTool = true
+		d.mu.Unlock()
+	}
+	switch itemType {
 	case "agentmessage":
 		if verb == "completed" {
 			if text := codexItemText(item); text != "" {
+				d.mu.Lock()
+				d.turnSawAssistant = true
+				d.mu.Unlock()
 				d.emit(Event{Kind: KindAssistantText, Payload: text})
 			}
 		}
@@ -1632,6 +1707,9 @@ func (d *codexDriver) handleRawAgentItem(params json.RawMessage) {
 			!isRawMultiAgentV2Call(tool, input, p.Item.Namespace) {
 			return
 		}
+		d.mu.Lock()
+		d.turnSawTool = true
+		d.mu.Unlock()
 		d.agentToolSeen[callID] = true
 		d.agentToolNames[callID] = tool
 		args, _ := json.Marshal(input)
