@@ -13,6 +13,26 @@ const message = useMessage()
 const dialog = useDialog()
 const store = useWorkspaceStore()
 const tab = ref('backup')
+const cf = ref({ tokenSet: false, autoDownload: true, binaryPath: '', running: false, externalService: false, source: 'settings' })
+const cfToken = ref('')
+const cfBusy = ref(false)
+async function loadCloudflare() { try { cf.value = await api.cloudflareConfig() } catch (e: any) { message.error(e?.message || '读取隧道设置失败') } }
+async function saveCloudflare() {
+  cfBusy.value = true
+  try { await api.cloudflareSave({ token: cfToken.value || '***', autoDownload: cf.value.autoDownload, binaryPath: cf.value.binaryPath }); cfToken.value = ''; await loadCloudflare(); message.success('Cloudflare 设置已保存') }
+  catch (e: any) { message.error(e?.message || '保存失败') } finally { cfBusy.value = false }
+}
+async function clearCloudflareToken() {
+  cfBusy.value = true
+  try { await api.cloudflareSave({ token: '', clearToken: true, autoDownload: cf.value.autoDownload, binaryPath: cf.value.binaryPath }); cfToken.value = ''; await loadCloudflare(); message.success('Token 已清除') }
+  catch (e: any) { message.error(e?.message || '清除失败') } finally { cfBusy.value = false }
+}
+async function toggleCloudflare() {
+  const starting = !cf.value.running
+  cfBusy.value = true
+  try { if (!starting) await api.cloudflareStop(); else await api.cloudflareStart(); await loadCloudflare(); message.success(starting ? (cf.value.externalService ? '检测到系统 Cloudflare 服务' : '隧道已启动') : '隧道已停止') }
+  catch (e: any) { message.error(e?.message || '操作失败'); await loadCloudflare() } finally { cfBusy.value = false }
+}
 const sys = ref<SysInfo | null>(null)
 // percent 为 -1 表示平台不支持采集,进度条按 0 画。
 const cpuPct = computed(() => Math.max(0, Math.min(100, sys.value?.cpu.percent ?? 0)))
@@ -521,6 +541,7 @@ function fmtTime(t?: string): string {
 
 onMounted(() => {
   load()
+  loadCloudflare()
   // 目录树和来源提示都以 root 为界。直接刷新在设置页时 store 还是空的(root 由首页
   // 那次 load 填),这里补一次,免得树根显示成 "/"。已加载过就不再要一遍。
   if (!store.loaded) store.load().catch(() => {})
@@ -743,6 +764,26 @@ onUnmounted(() => {
           <div class="hint">已订阅设备: {{ pushStatus.count }}</div>
         </div>
       </n-tab-pane>
+
+      <n-tab-pane name="cloudflare" tab="Cloudflare">
+        <div class="set-row">
+          <n-tag :type="cf.running ? 'success' : 'default'">{{ cf.running ? '隧道运行中' : '隧道未运行' }}</n-tag>
+          <n-button v-if="!cf.externalService" size="small" type="primary" :loading="cfBusy" @click="toggleCloudflare">{{ cf.running ? '停止隧道' : '启动隧道' }}</n-button>
+          <span v-else class="hint">由系统服务管理</span>
+          <span class="hint">由 {{ cf.source === 'environment' ? 'CTOKEN 环境变量' : '页面设置' }} 控制</span>
+        </div>
+        <div class="cf-settings">
+          <label>Token / 模式</label>
+          <n-input v-model:value="cfToken" type="password" show-password-on="click" :placeholder="cf.tokenSet ? '已配置，留空保留当前值' : '输入 Cloudflare Tunnel Token，或填 temp 创建临时隧道'" />
+          <label>自动下载</label>
+          <n-switch v-model:value="cf.autoDownload" />
+          <label>二进制路径</label>
+          <n-input v-model:value="cf.binaryPath" placeholder="留空时先找工作目录中的 ccc / cloudflared，再查 PATH" />
+          <div class="hint cf-help">使用 HTTP/2。自动下载的文件保存为 ccc（Windows 为 ccc.exe）；关闭自动下载后，需提供本地文件或 PATH 中的 cloudflared。</div>
+          <n-button size="small" type="primary" :loading="cfBusy" @click="saveCloudflare">保存设置</n-button>
+          <n-button v-if="cf.tokenSet && cf.source !== 'environment'" size="small" :loading="cfBusy" @click="clearCloudflareToken">清除 Token</n-button>
+        </div>
+      </n-tab-pane>
     </n-tabs>
 
     <!-- 任务编辑弹窗 -->
@@ -783,6 +824,10 @@ onUnmounted(() => {
 h2 { font-size: 20px; margin: 0 0 8px; }
 .set-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .hint { color: var(--lr-fg-muted); font-size: 12px; }
+.cf-settings { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 12px; max-width: 640px; }
+.cf-settings label { font-size: 12px; color: var(--lr-fg-muted); }
+.cf-help { grid-column: 2; }
+@media (max-width: 520px) { .cf-settings { grid-template-columns: 1fr; gap: 8px; } .cf-help { grid-column: 1; } }
 /* cron 校验失败:同一行位置上换成错误色,不再另起一行,免得弹窗高度跳 */
 .hint-bad { color: var(--lr-danger); }
 /* 每个任务一张卡。此前 n-list-item 自带的是 padding: 12px 0(naive 只在

@@ -90,6 +90,8 @@ Git 的“克隆远程仓库”直接克隆到**当前选中的工作区根目�
 | `--vapid-subject` | `LIGHTREMOTE_VAPID_SUBJECT` | `mailto:admin@localhost` | VAPID subject |
 | `--push-idle` | `LIGHTREMOTE_PUSH_IDLE` | `10` | 终端安静秒数后发"命令完成"推送;`0` 禁用 |
 
+Cloudflare Tunnel 可在设置页配置 Token,也可在启动服务前设置 `CTOKEN`(优先于页面配置)。`CTOKEN=temp` 创建临时隧道并映射当前监听端口;其他值按命名隧道 Token 运行。客户端固定使用 HTTP/2。自动下载默认开启,先查询 GitHub release API,依次尝试官方地址与 `gh-proxy.com`;API 不可用时回退到固定的 `2026.12.2` release 文件地址,再尝试对应代理地址。Windows/Linux 二进制以 `ccc`(`ccc.exe`)保存。启动时优先使用配置路径、工作目录中的 `ccc`/`cloudflared` 或 PATH 中的程序;检测到系统已有 `cloudflared` 服务时跳过下载并交由系统服务管理。设置页可关闭自动下载。
+
 ## Agent 图片与文件
 
 Agent 的 `view_image`/`viewimage` 调用显示图片缩略图,点击可放大,工具详情和子代理过程也能预览。Codex 正文中的 `sandbox:`、`file:` 和本地文件链接会转为登录后可访问的下载地址,相对路径以该会话工作区为基准;Markdown 中的本地图片也可预览。文件必须真实存在,读取受 `--root` 或当前会话附件目录限制,不允许路径/符号链接越界,HTML 等非图片文件只下载,不在应用同源中执行。

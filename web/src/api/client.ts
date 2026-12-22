@@ -45,6 +45,10 @@ async function requestText(path: string): Promise<string> {
 }
 
 export const api = {
+  cloudflareConfig: () => request<{ tokenSet: boolean; autoDownload: boolean; binaryPath: string; running: boolean; externalService: boolean; source: string }>('GET', '/api/cloudflare'),
+  cloudflareSave: (body: { token: string; autoDownload: boolean; binaryPath: string; clearToken?: boolean }) => request<{ ok: boolean }>('PUT', '/api/cloudflare', body),
+  cloudflareStart: () => request<{ ok: boolean }>('POST', '/api/cloudflare/start'),
+  cloudflareStop: () => request<{ ok: boolean }>('POST', '/api/cloudflare/stop'),
   login: (password: string) => request<{ ok: boolean }>('POST', '/api/login', { password }),
   logout: () => request<{ ok: boolean }>('POST', '/api/logout'),
   me: () => request<{ readonly: boolean; root: string; home: string; homeAvailable: boolean }>('GET', '/api/me'),

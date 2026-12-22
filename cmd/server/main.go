@@ -32,6 +32,7 @@ import (
 
 	"lightremote/internal/auth"
 	backupsvc "lightremote/internal/backup"
+	"lightremote/internal/cloudflare"
 	"lightremote/internal/config"
 	"lightremote/internal/db"
 	fsvc "lightremote/internal/fs"
@@ -143,6 +144,23 @@ func main() {
 		sysmon:       sysmon.New(cfg.Root, cfg.ReadOnly),
 		agent:        agent.NewHandlers(agentMgr, agentStore),
 	}
+	cfConfig := cloudflare.Config{Token: os.Getenv("CTOKEN"), AutoDownload: true}
+	if saved, err := database.DB.QueryContext(context.Background(), `SELECT value FROM settings WHERE key='cloudflare.config'`); err == nil {
+		if saved.Next() {
+			var raw string
+			if saved.Scan(&raw) == nil {
+				var stored cloudflare.Config
+				if json.Unmarshal([]byte(raw), &stored) == nil {
+					cfConfig = stored
+				}
+			}
+		}
+		saved.Close()
+	}
+	if token := os.Getenv("CTOKEN"); token != "" {
+		cfConfig.Token = token
+	}
+	app.cloudflare = cloudflare.New(cfConfig, cfg.Port, cfg.DataDir)
 	app.backup = backupsvc.NewHandlers(app.backupMgr)
 	// 交互式 git 认证:broker 把"需要凭据"推给浏览器弹窗,answer 回填后放行 push/pull。
 	gitService := gitsvc.New(cfg.Root, cfg.ReadOnly, fsService.Resolve)
@@ -169,6 +187,13 @@ func main() {
 	// 优雅停机:捕获信号,给在途请求留窗口。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer app.cloudflare.Stop()
+	go func() {
+		time.Sleep(time.Second)
+		if err := app.cloudflare.Start(ctx); err != nil {
+			log.Printf("Cloudflare 隧道启动失败: %v", err)
+		}
+	}()
 	// 会话自动清理(默认关,每日自查开关):停机信号与 HTTP 同一来源。
 	app.agent.StartAutoCleanup(ctx.Done())
 	go func() {
@@ -216,6 +241,7 @@ type App struct {
 	push         *pushsvc.Handlers
 	sysmon       *sysmon.Monitor
 	agent        *agent.Handlers
+	cloudflare   *cloudflare.Manager
 }
 
 func (a *App) routes() http.Handler {
@@ -231,6 +257,10 @@ func (a *App) routes() http.Handler {
 		pr.Use(a.auth.Middleware)
 
 		pr.Get("/api/me", a.handleMe)
+		pr.Get("/api/cloudflare", a.handleCloudflareGet)
+		pr.Put("/api/cloudflare", a.handleCloudflarePut)
+		pr.Post("/api/cloudflare/start", a.handleCloudflareStart)
+		pr.Post("/api/cloudflare/stop", a.handleCloudflareStop)
 
 		// 终端长连接(PTY 多窗口 + 服务端滚动缓冲)。
 		pr.Get("/api/term", a.terminal.ServeWS)
@@ -390,6 +420,61 @@ func (a *App) handleMe(w http.ResponseWriter, r *http.Request) {
 		"home":          home,
 		"homeAvailable": available,
 	})
+}
+
+func (a *App) handleCloudflareGet(w http.ResponseWriter, r *http.Request) {
+	c := a.cloudflare.Config()
+	writeJSON(w, http.StatusOK, map[string]any{"tokenSet": c.Token != "", "autoDownload": c.AutoDownload, "binaryPath": c.BinaryPath, "running": a.cloudflare.Running(), "externalService": a.cloudflare.ExternalService(), "source": func() string {
+		if os.Getenv("CTOKEN") != "" {
+			return "environment"
+		}
+		return "settings"
+	}()})
+}
+
+func (a *App) handleCloudflarePut(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token        string `json:"token"`
+		ClearToken   bool   `json:"clearToken"`
+		AutoDownload bool   `json:"autoDownload"`
+		BinaryPath   string `json:"binaryPath"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if os.Getenv("CTOKEN") != "" {
+		body.Token = os.Getenv("CTOKEN")
+	} else if body.ClearToken {
+		body.Token = ""
+	} else if body.Token == "***" {
+		body.Token = a.cloudflare.Config().Token
+	}
+	c := cloudflare.Config{Token: body.Token, AutoDownload: body.AutoDownload, BinaryPath: strings.TrimSpace(body.BinaryPath)}
+	raw, err := json.Marshal(c)
+	if err == nil {
+		_, err = a.db.ExecContext(r.Context(), `INSERT INTO settings(key,value) VALUES('cloudflare.config',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(raw))
+	}
+	if err != nil {
+		http.Error(w, "保存设置失败", http.StatusInternalServerError)
+		return
+	}
+	a.cloudflare.Stop()
+	a.cloudflare.SetConfig(c)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *App) handleCloudflareStart(w http.ResponseWriter, r *http.Request) {
+	if err := a.cloudflare.Start(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *App) handleCloudflareStop(w http.ResponseWriter, r *http.Request) {
+	a.cloudflare.Stop()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // Report the real server home without reinterpreting an out-of-root absolute
