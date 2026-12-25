@@ -22,6 +22,7 @@ const props = defineProps<{
   sending?: boolean
   sessionId?: string // 附件归属的会话(存独立目录,不进工作区)
   cliCommands?: string[] // CLI 真实 / 指令(claude init 透传 / codex 内置表)
+  codexSkills?: { name: string; description: string }[]
   effortLevels?: string[] // 当前会话 app 支持的思考档位(/think 提示用)
 }>()
 
@@ -100,10 +101,24 @@ const slashMatches = computed(() => {
   const word = text.value.split(/\s/)[0]!.toLowerCase()
   return commands.value.filter((c) => c.name.startsWith(word))
 })
+const skillWord = computed(() => text.value.split(/\s/).at(-1) || '')
+const skillOpen = computed(() => skillWord.value.startsWith('$') && !props.disabled && !locked.value)
+const skillMatches = computed(() => {
+  if (!skillOpen.value) return []
+  const query = skillWord.value.slice(1).toLowerCase()
+  return (props.codexSkills || []).filter((skill) => skill.name.toLowerCase().startsWith(query))
+})
 
 function pickCommand(name: string) {
   const c = commands.value.find((x) => x.name === name)
   text.value = c?.hasArg ? `${name} ` : name
+  nextTick(() => inputEl.value?.focus())
+}
+
+function pickSkill(name: string) {
+  const word = skillWord.value
+  const start = text.value.length - word.length
+  text.value = `${text.value.slice(0, start)}$${name} `
   nextTick(() => inputEl.value?.focus())
 }
 
@@ -180,6 +195,15 @@ async function onFiles(files: FileList | null) {
 
 <template>
   <div class="composer">
+    <div v-if="skillOpen && skillMatches.length" class="slash">
+      <button
+        v-for="skill in skillMatches" :key="skill.name" type="button" class="slash-item"
+        @mousedown.prevent="pickSkill(skill.name)"
+      >
+        <span class="slash-name">${{ skill.name }}</span>
+        <span v-if="skill.description" class="slash-desc">{{ skill.description }}</span>
+      </button>
+    </div>
     <div v-if="slashOpen && slashMatches.length" class="slash">
       <button
         v-for="c in slashMatches" :key="c.name" type="button" class="slash-item"

@@ -231,7 +231,35 @@ func (d *codexDriver) handshake(resumeID string) error {
 	// (hapi BUILTIN_SLASH_COMMANDS.codex 同款)。发给前端做输入提示;
 	// app-server 会把不认识的 /xx 当普通文本,无害。
 	d.emit(Event{Kind: KindSlashCommands, Payload: codexBuiltinCommands})
+	// Codex 原生 $skill 候选来自 app-server,随工作目录扫描并只展示启用项。
+	if raw, err := d.call("skills/list", map[string]any{"cwds": []string{d.cwd}}, initTimeout); err == nil {
+		var response struct {
+			Data []struct {
+				Skills []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Enabled     bool   `json:"enabled"`
+				} `json:"skills"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &response) == nil {
+			var skills []codexSkill
+			for _, entry := range response.Data {
+				for _, skill := range entry.Skills {
+					if skill.Enabled && skill.Name != "" {
+						skills = append(skills, codexSkill{Name: skill.Name, Description: skill.Description})
+					}
+				}
+			}
+			d.emit(Event{Kind: KindSkills, Payload: skills})
+		}
+	}
 	return nil
+}
+
+type codexSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 // codexBuiltinCommands codex 的 / 指令提示表(hapi BUILTIN_SLASH_COMMANDS

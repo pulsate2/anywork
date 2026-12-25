@@ -25,6 +25,8 @@ const (
 	// KindSlashCommands CLI 支持的 / 指令列表(claude init 透传;元信息,
 	// 前端做输入提示,不渲染成卡片)。
 	KindSlashCommands = "slash_commands"
+	// KindSkills Codex 当前工作目录可用的 skills(输入提示元信息)。
+	KindSkills = "skills"
 	// KindUsage token 用量(claude 每条 assistant 消息的 usage / codex
 	// tokenCount 累计值;元信息,前端取最后一条算上下文占用)。
 	KindUsage = "usage"

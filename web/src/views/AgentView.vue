@@ -216,6 +216,7 @@ const decided = ref(new Map<string, { allow: boolean; session?: boolean }>())
 // CLI 的 / 指令清单(claude init 透传 / codex 内置):cards 里捞出来存这里,
 // 传给 Composer 做输入提示。切会话时清空,等新会话的事件到。
 const cliCommands = ref<string[]>([])
+const codexSkills = ref<{ name: string; description: string }[]>([])
 
 // ---- 任务清单(hapi SessionStatusPanel 同款:会话级状态,不进时间线) ----
 // Task 套件(新版 claude)与 TodoWrite(旧版)都汇进这里,面板永远显示
@@ -357,6 +358,14 @@ const cards = computed<Card[]>(() => {
         const p = ev.payload
         if (Array.isArray(p) && p.every((x) => typeof x === 'string') && p.length) {
           cliCommands.value = p as string[]
+        }
+        break
+      }
+      case 'skills': {
+        const p = ev.payload
+        if (Array.isArray(p)) {
+          codexSkills.value = p.filter((x): x is { name: string; description: string } =>
+            !!x && typeof x === 'object' && typeof x.name === 'string' && typeof x.description === 'string')
         }
         break
       }
@@ -1018,6 +1027,7 @@ async function openSession(id: string) {
   streamThink.value = ''
   decided.value.clear()
   cliCommands.value = []
+  codexSkills.value = []
   pendingBubbles.value = []
   queued.value = []
   hasOlder.value = false
@@ -1968,6 +1978,7 @@ onBeforeUnmount(() => {
         :sending="sending"
         :session-id="selected.id"
         :cli-commands="cliCommands"
+        :codex-skills="selected.app === 'codex' ? codexSkills : []"
         :effort-levels="settingsEffortOptions.map((o) => o.value)"
         @send="send" @interrupt="interrupt" @command="onCommand"
       />
