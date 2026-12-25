@@ -5,7 +5,6 @@ package terminal
 import (
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -68,6 +67,7 @@ type Session struct {
 	buf      *RingBuffer
 	clients  map[*Client]uint32
 	dead     bool
+	killing  bool
 	exitCode int
 
 	// 空闲检测(Web Push 命令完成通知):记录最近一次输出/输入,
@@ -281,27 +281,25 @@ func (s *Session) setAutoClose(d time.Duration) bool {
 // reason 见 killReason 字段注释。
 func (s *Session) kill(reason string) {
 	s.mu.Lock()
-	dead := s.dead
-	if !dead && s.killReason == "" {
-		s.killReason = reason
-	}
-	var proc *os.Process
-	if s.cmd != nil {
-		proc = s.cmd.Process
-	}
-	s.mu.Unlock()
-	if dead || proc == nil {
+	if s.dead || s.killing || s.cmd == nil || s.cmd.Process == nil {
+		s.mu.Unlock()
 		return
 	}
-	terminateProcess(proc, false)
-	// shell 可能忽略 SIGHUP,或前台子进程赖着不走:超时后强杀,
-	// 否则 exitCh 永不关闭,前端看到的就是"结束会话没反应"。
+	s.killing = true
+	s.killReason = reason
+	terminate := prepareProcessTermination(s.cmd.Process)
+	s.mu.Unlock()
+	terminate(false)
+	// shell 先退出时也必须清理已记录的子进程,不能因为 exitCh 关闭就取消
+	// SIGKILL。否则忽略 HUP 或自行 setsid 的程序会在 Termux 中残留。
 	go func() {
+		timer := time.NewTimer(killGrace)
+		defer timer.Stop()
 		select {
 		case <-s.exitCh:
-		case <-time.After(killGrace):
-			terminateProcess(proc, true)
+		case <-timer.C:
 		}
+		terminate(true)
 	}()
 }
 

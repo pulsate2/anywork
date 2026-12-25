@@ -7,19 +7,20 @@ import (
 	"os/exec"
 	"runtime"
 	"syscall"
+
+	"lightremote/internal/proctree"
 )
 
-// terminateProcess 向整个进程组发信号。go-pty 用 Setsid 启动 shell,shell 的
-// PGID 就是它的 PID,组里还有前台子进程(如 AI CLI)。只发给 shell 的话,子进程
-// 会继续占着 PTY 从端,读循环收不到 EOF、Wait 也不返回,会话就卡在"结束不了"。
-// force 时升级为 SIGKILL。
-func terminateProcess(p *os.Process, force bool) {
-	sig := syscall.SIGHUP
-	if force {
-		sig = syscall.SIGKILL
-	}
-	if err := syscall.Kill(-p.Pid, sig); err != nil {
-		_ = p.Signal(sig)
+// 在 shell 退出、子进程被重新托管前记录进程树。交互式 shell 的前后台
+// 作业可以有各自的进程组,只向 -shellPID 发信号无法覆盖它们。
+func prepareProcessTermination(p *os.Process) func(force bool) {
+	tree := proctree.Capture(p.Pid)
+	return func(force bool) {
+		sig := syscall.SIGHUP
+		if force {
+			sig = syscall.SIGKILL
+		}
+		tree.Signal(sig)
 	}
 }
 

@@ -5,10 +5,10 @@ import (
 	"os/exec"
 )
 
-// terminateProcess Windows 无 SIGHUP,直接终止进程(force 无区别)。
+// Windows 无 SIGHUP,直接终止进程(force 无区别)。
 // 残留的子进程由随后的 PTY 关闭(ClosePseudoConsole)带走。
-func terminateProcess(p *os.Process, _ bool) {
-	_ = p.Kill()
+func prepareProcessTermination(p *os.Process) func(bool) {
+	return func(bool) { _ = p.Kill() }
 }
 
 func defaultShell() string {

@@ -5,9 +5,11 @@ package agent
 import (
 	"os/exec"
 	"syscall"
+
+	"lightremote/internal/proctree"
 )
 
-// setProcessGroup 独立进程组:kill 时整棵进程树一起收(claude 起的 bash/node 不留孤儿)。
+// setProcessGroup 独立进程组;跨进程组的后代由 killProcessGroup 补充清理。
 func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
@@ -16,7 +18,9 @@ func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	// 先 TERM 给收尾窗口,再 KILL 兜底;组内进程逐个退出,cmd.Wait 由 waitExit 收。
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	// 必须在 TERM 前记录后代:主进程退出后 PPID 会变化,再查就找不到
+	// 自建进程组/会话的工具进程。Wait 仍由各 driver 的 waitExit 负责。
+	tree := proctree.Capture(cmd.Process.Pid)
+	tree.Signal(syscall.SIGTERM)
+	tree.Signal(syscall.SIGKILL)
 }
