@@ -167,7 +167,7 @@ func main() {
 	credBroker := gitsvc.NewCredentialBroker()
 	gitService.SetCredentialBroker(credBroker)
 	app.git = gitsvc.NewHandlers(gitService)
-	app.authWS = gitsvc.NewAuthWSHandler(gitService)
+	app.authWS = gitsvc.NewAuthWSHandler(gitService, filepath.Join(cfg.DataDir, "git-credentials.key"))
 	// 终端空闲 → Web Push "命令完成"通知。
 	if cfg.PushIdle > 0 {
 		go app.terminal.IdleWatcher(1*time.Second, time.Duration(cfg.PushIdle)*time.Second,

@@ -164,8 +164,8 @@ export const api = {
   gitRemote: (path: string, op: RemoteOp, name: string, value?: string) =>
     request<{ out: string }>('POST', '/api/git/remote', { path, op, name, value }),
   // 回填 git 交互认证的用户名/密码(连接已在 WS 中保持)。空值 = 取消。
-  gitAuthAnswer: (token: string, username?: string, password?: string) =>
-    request<{ ok: boolean }>('POST', '/api/git/auth/answer', { token, username, password }),
+  gitAuthAnswer: (token: string, opt?: { username?: string; password?: string; tokenOnly?: boolean; remember?: boolean; credential?: string }) =>
+    request<{ ok: boolean; credential?: string; scope?: string; tokenOnly?: boolean }>('POST', '/api/git/auth/answer', { token, ...opt }),
   gitBranch: (path: string, op: string, name?: string, start?: string) =>
     request<{ out: string }>('POST', '/api/git/branch', { path, op, name, start }),
   gitStash: (path: string, op: string, message?: string) =>

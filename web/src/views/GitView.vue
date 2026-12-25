@@ -17,6 +17,7 @@ import {
   type GitBranch, type GitBranchList, type GitRemote, type RestoreMode, type GitIdentity,
 } from '@/api/client'
 import { GitAuthClient } from '@/api/gitAuth'
+import { getGitCredential, saveGitCredential, removeGitCredential, type SavedGitCredential } from '@/utils/gitCredentials'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { parseDiff, type DiffBlock } from '@/utils/diff'
 import GitHistoryPanel from '@/components/GitHistoryPanel.vue'
@@ -89,25 +90,76 @@ const askToken = ref('')
 const askPrompt = ref('')
 const askUsername = ref('')
 const askPassword = ref('')
+const askScope = ref('')
+const askMode = ref<'password' | 'token'>('password')
+const askRemember = ref(false)
+const askSaved = ref<SavedGitCredential | null>(null)
+const askUseSaved = ref(false)
+const askSubmitting = ref(false)
+const askValid = computed(() => askUseSaved.value ? !!askSaved.value
+  : !!askPassword.value && (askMode.value === 'token' || !!askUsername.value.trim()))
 
 const askClient = new GitAuthClient((e) => {
   if (e.type !== 'ask') return
   const ask = e.ask
   askToken.value = ask.token
   askPrompt.value = ask.prompt
-  askUsername.value = ''
+  askScope.value = ask.scope
+  askUsername.value = ask.username
   askPassword.value = ''
+  askSaved.value = getGitCredential(ask.scope)
+  askUseSaved.value = !!askSaved.value
+  askRemember.value = !!askSaved.value
+  askMode.value = askSaved.value?.tokenOnly ? 'token' : 'password'
   askModal.value = true
 })
 async function submitAsk() {
+  if (!askValid.value || askSubmitting.value) return
   const token = askToken.value
-  askModal.value = false
+  const scope = askScope.value
+  const remember = askRemember.value
+  const usingSaved = askUseSaved.value
+  askSubmitting.value = true
   try {
-    await api.gitAuthAnswer(token, askUsername.value, askPassword.value)
-  } catch { /* 服务端幂等,失败也不影响 git 最终报错 */ }
+    const res = await api.gitAuthAnswer(token, {
+      ...(usingSaved ? { credential: askSaved.value!.credential } : {
+        username: askUsername.value, password: askPassword.value, tokenOnly: askMode.value === 'token',
+      }),
+      remember,
+    })
+    try {
+      if (remember && res.credential && res.scope === scope) {
+        saveGitCredential(scope, { credential: res.credential, tokenOnly: !!res.tokenOnly })
+      } else if (!remember && scope) removeGitCredential(scope)
+    } catch { message.warning('本次凭据已提交,但浏览器保存设置失败') }
+    if (askToken.value === token) {
+      askModal.value = false
+      askPassword.value = ''
+      askUsername.value = ''
+    }
+  } catch (e: any) {
+    if (askToken.value === token && usingSaved && e instanceof ApiError && e.status === 400) {
+      askUseSaved.value = false
+    }
+    message.error(e?.message || '提交认证失败')
+  } finally {
+    askSubmitting.value = false
+  }
+}
+function forgetAskCredential() {
+  try {
+    removeGitCredential(askScope.value)
+    askSaved.value = null
+    askUseSaved.value = false
+    askRemember.value = false
+    message.success('已清除保存的凭据')
+  } catch { message.error('清除保存的凭据失败') }
 }
 async function cancelAsk() {
+  if (askSubmitting.value) return
   askModal.value = false
+  askPassword.value = ''
+  askUsername.value = ''
   try {
     await api.gitAuthAnswer(askToken.value)
   } catch { /* ignore */ }
@@ -1051,24 +1103,36 @@ watch(() => store.currentPath, (p) => {
       </template>
     </n-modal>
     <!-- 交互式认证:远端要求账号密码(推送/拉取被 git 阻塞时弹出)。独立顶层弹窗。 -->
-    <n-modal v-model:show="askModal" preset="card" title="需要账号密码" :mask-closable="false"
+    <n-modal v-model:show="askModal" preset="card" title="Git 远端认证" :mask-closable="false"
       :closable="false" style="width: 92%; max-width: 460px">
-      <div class="git-hint">{{ askPrompt }}请输入远端仓库的用户名和密码。</div>
+      <div class="git-hint git-auth-target">{{ askScope || askPrompt }}</div>
       <n-form label-placement="top" :show-feedback="false">
-        <n-form-item label="用户名">
+        <n-form-item label="认证方式">
+          <n-select v-model:value="askMode" :disabled="askUseSaved || askSubmitting"
+            :options="[{ label: '用户名和密码', value: 'password' }, { label: '仅 Token', value: 'token' }]" />
+        </n-form-item>
+        <div v-if="askUseSaved" class="git-saved-credential">
+          <span>使用此远端已保存的凭据</span>
+          <n-button size="small" quaternary :disabled="askSubmitting" @click="askUseSaved = false">重新输入</n-button>
+        </div>
+        <n-form-item v-if="!askUseSaved && askMode === 'password'" label="用户名">
           <n-input v-model:value="askUsername" placeholder="用户名" autocomplete="username"
-            @keydown.enter="submitAsk" />
+            :disabled="askSubmitting" @keydown.enter="submitAsk" />
         </n-form-item>
-        <n-form-item label="密码">
+        <n-form-item v-if="!askUseSaved" :label="askMode === 'token' ? 'Token' : '密码'">
           <n-input v-model:value="askPassword" type="password" show-password-on="click"
-            placeholder="密码" autocomplete="current-password" @keydown.enter="submitAsk" />
+            :placeholder="askMode === 'token' ? '输入 Personal Access Token' : '密码或 Token'"
+            :autocomplete="askMode === 'token' ? 'off' : 'current-password'" :disabled="askSubmitting" @keydown.enter="submitAsk" />
         </n-form-item>
+        <n-checkbox v-model:checked="askRemember" :disabled="!askScope || askSubmitting">保存凭据（仅此浏览器）</n-checkbox>
       </n-form>
-      <div class="git-hint">凭据仅用于本次操作,不会保存。</div>
+      <div v-if="askMode === 'token' && !askUseSaved" class="git-hint">只需填写 Token,自动补齐认证用户名。</div>
+      <div class="git-hint">{{ askRemember ? '凭据将加密保存在此浏览器,下次可直接使用。' : '凭据仅用于本次操作,不会保存。' }}</div>
+      <n-button v-if="askSaved" size="small" quaternary type="error" :disabled="askSubmitting" @click="forgetAskCredential">清除已保存凭据</n-button>
       <template #footer>
         <div class="modal-footer">
-          <n-button @click="cancelAsk">取消</n-button>
-          <n-button type="primary" @click="submitAsk">确认</n-button>
+          <n-button :disabled="askSubmitting" @click="cancelAsk">取消</n-button>
+          <n-button type="primary" :loading="askSubmitting" :disabled="!askValid" @click="submitAsk">确认</n-button>
         </div>
       </template>
     </n-modal>
@@ -1253,6 +1317,8 @@ watch(() => store.currentPath, (p) => {
 /* 提交弹窗的"暂存所有"开关行:给 checkbox 一点呼吸,不与提示文案挤在一起 */
 .commit-stage { margin-top: 10px; }
 .git-hint { color: var(--lr-fg-muted); font-size: 12px; margin-top: 8px; }
+.git-auth-target { margin-bottom: 12px; overflow-wrap: anywhere; }
+.git-saved-credential { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 /* 署名那行:文字长了要能折行,"修改"按钮不跟着挤。min-width: 0 是让 flex 项真的允许换行。
    对齐用 center 而不是 baseline:全局给 .n-button 压了 44px 触控下限,按 baseline 排会让
    这行 12px 的小字跟着 44px 的钮跑偏(同一个坑在 .git-meta 那行也是用 center 解决的)。

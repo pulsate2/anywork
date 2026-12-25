@@ -181,6 +181,9 @@ func (s *Service) runWithCreds(dir string, broker *CredentialBroker, args ...str
 
 	// 后台 serve askpass 连接(用户名/密码各一次);命令退出后随 close 收尾。
 	go func() {
+		// 取消或认证代理出错后也要关闭 listener,否则 Git 再问下个字段时
+		// 能连上却永远无人 accept,推送会一直等到命令超时。
+		defer credServer.close()
 		served := 0
 		for served < 8 {
 			if err := credServer.serveOnce(timeout); err != nil {

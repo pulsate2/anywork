@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -20,12 +21,13 @@ import (
 
 // AuthWSHandler 承载 git 认证交互端点。
 type AuthWSHandler struct {
-	svc *Service
+	svc         *Service
+	credentials *credentialCipher
 }
 
 // NewAuthWSHandler 构造。
-func NewAuthWSHandler(svc *Service) *AuthWSHandler {
-	return &AuthWSHandler{svc: svc}
+func NewAuthWSHandler(svc *Service, credentialKeyFile string) *AuthWSHandler {
+	return &AuthWSHandler{svc: svc, credentials: &credentialCipher{keyFile: credentialKeyFile}}
 }
 
 // Begin 处理 GET /api/git/auth 长连接。
@@ -68,13 +70,18 @@ func (h *AuthWSHandler) Begin(w http.ResponseWriter, r *http.Request) {
 }
 
 // Answer 处理 POST /api/git/auth/answer。body: {token, username, password}。
-// 用户名或密码为空视为"取消"(走 answerError)。
+// 支持仅 Token、加密保存和复用浏览器保存的密文。明文字段都为空才表示取消。
 func (h *AuthWSHandler) Answer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token    string `json:"token"`
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Token      string `json:"token"`
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		TokenOnly  bool   `json:"tokenOnly"`
+		Remember   bool   `json:"remember"`
+		Credential string `json:"credential"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -88,15 +95,60 @@ func (h *AuthWSHandler) Answer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "credential broker not configured", http.StatusInternalServerError)
 		return
 	}
-	if body.Username == "" && body.Password == "" {
+	if body.Username == "" && body.Password == "" && body.Credential == "" {
 		_ = broker.answerError(body.Token)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
-	if err := broker.answer(body.Token, body.Username, body.Password); err != nil {
+	scope, usernameHint, pending := broker.challenge(body.Token)
+	if !pending {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	value := savedCredential{Username: strings.TrimSpace(body.Username), Password: body.Password, TokenOnly: body.TokenOnly}
+	if body.Credential != "" {
+		if scope == "" {
+			http.Error(w, "此认证请求不支持保存凭据", http.StatusBadRequest)
+			return
+		}
+		var err error
+		value, err = h.credentials.open(scope, body.Credential)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if usernameHint != "" && usernameHint != value.Username {
+			http.Error(w, "保存的凭据与远端指定的用户名不同,请重新输入", http.StatusBadRequest)
+			return
+		}
+	} else if value.TokenOnly {
+		value.Username = usernameHint
+		if value.Username == "" {
+			value.Username = "oauth2"
+		}
+		value.Password = strings.TrimSpace(value.Password)
+	}
+	if value.Username == "" || value.Password == "" || strings.ContainsAny(value.Username+value.Password, "\r\n\x00") {
+		http.Error(w, "请填写有效的用户名和密码或 Token", http.StatusBadRequest)
+		return
+	}
+	sealed := ""
+	if body.Remember {
+		if scope == "" {
+			http.Error(w, "仅 HTTP(S) 认证支持保存凭据", http.StatusBadRequest)
+			return
+		}
+		var err error
+		sealed, err = h.credentials.seal(scope, value)
+		if err != nil {
+			http.Error(w, "加密保存失败,可取消勾选后重试", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := broker.answer(body.Token, value.Username, value.Password); err != nil {
 		// 幂等:已回填/过期 token 不报错,前端正常关闭弹窗即可。
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "credential": sealed, "scope": scope, "tokenOnly": value.TokenOnly})
 }

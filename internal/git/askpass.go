@@ -3,10 +3,10 @@ package git
 import (
 	"bufio"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"strings"
@@ -46,7 +46,8 @@ func RunAskPassProxy() {
 		os.Exit(1)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	// 人工填写凭据的时间与 runWithCreds 的命令超时一致。
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 
 	// 协议:一行 token,一行 prompt;随后读一行答案。
 	if _, err := fmt.Fprintf(conn, "%s\n%s\n", token, prompt); err != nil {
@@ -54,7 +55,7 @@ func RunAskPassProxy() {
 	}
 	rd := bufio.NewReader(conn)
 	ans, err := rd.ReadString('\n')
-	if err != nil && err != io.EOF {
+	if err != nil || ans == "" {
 		os.Exit(1)
 	}
 	os.Stdout.WriteString(ans)
@@ -97,6 +98,7 @@ func (s *credServer) close() {
 		return
 	}
 	s.ln.Close()
+	s.broker.endOperation(s.token)
 }
 
 func randomToken() string {
@@ -147,7 +149,10 @@ func (s *credServer) serveOnce(timeout time.Duration) error {
 	if token != s.token {
 		return errBadCredToken
 	}
-	ans, err := s.broker.await(token, prompt, guessField(prompt), timeout)
+	// fetch --all 等命令可能依次访问多个站点,每个认证地址独立询问和缓存答案。
+	scope, _ := credentialTarget(prompt)
+	challenge := token + "." + base64.RawURLEncoding.EncodeToString([]byte(scope))
+	ans, err := s.broker.await(challenge, prompt, guessField(prompt), timeout)
 	if err != nil {
 		return err
 	}

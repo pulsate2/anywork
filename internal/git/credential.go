@@ -2,6 +2,9 @@ package git
 
 import (
 	"errors"
+	"net/url"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,17 +27,22 @@ import (
 
 // askEvent 推给前端(经 WS)的"需要凭据"通知。
 type askEvent struct {
-	Token  string `json:"token"`
-	Prompt string `json:"prompt"`
-	Field  string `json:"field"`
+	Token    string `json:"token"`
+	Prompt   string `json:"prompt"`
+	Field    string `json:"field"`
+	Scope    string `json:"scope,omitempty"`
+	Username string `json:"username,omitempty"`
 }
 
 // pendingCred 一次待回填的凭据(一个 token)。
 type pendingCred struct {
-	username string
-	password string
-	done     chan struct{} // answer/取消/超时时关闭
-	timer    *time.Timer   // 兜底超时:清理 pending
+	username     string
+	password     string
+	scope        string
+	usernameHint string
+	err          error
+	done         chan struct{} // answer/取消/超时时关闭
+	timer        *time.Timer   // 兜底超时:清理 pending
 }
 
 // CredentialBroker 进程内注册表:把 git 的凭据询问与前端弹窗连接起来。
@@ -45,9 +53,28 @@ type CredentialBroker struct {
 }
 
 var (
-	errCredTimeout = errors.New("credential prompt timed out")
-	errCredUnknown = errors.New("unknown credential token")
+	errCredTimeout  = errors.New("credential prompt timed out")
+	errCredUnknown  = errors.New("unknown credential token")
+	errCredCanceled = errors.New("credential prompt canceled")
+	errCredTarget   = errors.New("credential target changed")
 )
+
+var credentialURL = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
+
+// 与 Git 的 HTTP 凭据作用域一致,保留协议、主机、端口和路径,排除账号及 URL 密码。
+func credentialTarget(prompt string) (scope, username string) {
+	u, err := url.Parse(credentialURL.FindString(prompt))
+	if err != nil || u.Host == "" {
+		return "", ""
+	}
+	if u.User != nil {
+		username = u.User.Username()
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String(), username
+}
 
 // NewCredentialBroker 构造空注册表。
 func NewCredentialBroker() *CredentialBroker {
@@ -68,35 +95,51 @@ func (b *CredentialBroker) SetAskHandler(f func(askEvent)) {
 // await 由 askpass 的 serveOnce 调用:按 token+field 阻塞等答案,超时返回错误。
 // token 是每次 runWithCreds 的随机值,首次遇到就登记一份 pending(后续字段共用)。
 func (b *CredentialBroker) await(token, prompt, field string, timeout time.Duration) (string, error) {
+	scope, username := credentialTarget(prompt)
 	b.mu.Lock()
 	p, ok := b.pending[token]
 	if !ok {
-		p = &pendingCred{done: make(chan struct{})}
+		p = &pendingCred{done: make(chan struct{}), scope: scope, usernameHint: username}
 		b.pending[token] = p
+		p.timer = time.AfterFunc(timeout, func() { b.reject(token, errCredTimeout) })
 	}
-	if b.onAsk != nil {
-		b.onAsk(askEvent{Token: token, Prompt: prompt, Field: field})
+	if p.scope != scope {
+		b.mu.Unlock()
+		return "", errCredTarget
 	}
+	onAsk := b.onAsk
 	b.mu.Unlock()
-
-	if p.timer == nil {
-		// 首个字段起兜底定时器;两个字段共用同一 timeout(见 runWithCreds)。
-		p.timer = time.AfterFunc(timeout, func() {
-			b.answerError(token)
-		})
+	// 用户名和密码由一次答案提供,第二个字段直接复用,不能再弹一次空表单。
+	// WS 写入放在锁外,避免慢连接阻塞 answer/取消。
+	if !ok && onAsk != nil {
+		onAsk(askEvent{Token: token, Prompt: prompt, Field: field, Scope: scope, Username: username})
 	}
-
-	select {
-	case <-p.done:
-	case <-time.After(timeout):
-		return "", errCredTimeout
-	}
+	<-p.done
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if p.err != nil {
+		return "", p.err
+	}
 	if field == "password" {
 		return p.password, nil
 	}
 	return p.username, nil
+}
+
+// challenge 只返回尚未回答的请求,密文复用必须绑定这个请求实际要求的远端。
+func (b *CredentialBroker) challenge(token string) (scope, username string, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, ok := b.pending[token]
+	if !ok {
+		return "", "", false
+	}
+	select {
+	case <-p.done:
+		return "", "", false
+	default:
+	}
+	return p.scope, p.usernameHint, true
 }
 
 // answer 由 POST /api/git/auth/answer 调用,一次性回填用户名+密码并放行等待者。
@@ -128,6 +171,10 @@ func (b *CredentialBroker) answer(token, username, password string) error {
 // 函数返回落后于等待方唤醒,后续 answer 会因 token 已清除而报错,不会二次放行。
 // 调用方无需继续使用 token(错误只作观测)。
 func (b *CredentialBroker) answerError(token string) error {
+	return b.reject(token, errCredCanceled)
+}
+
+func (b *CredentialBroker) reject(token string, cause error) error {
 	b.mu.Lock()
 	p, ok := b.pending[token]
 	if !ok {
@@ -143,6 +190,7 @@ func (b *CredentialBroker) answerError(token string) error {
 		b.mu.Unlock()
 		return errCredUnknown // 已回填,不重复关闭
 	default:
+		p.err = cause
 		close(p.done)
 	}
 	b.mu.Unlock()
@@ -152,20 +200,38 @@ func (b *CredentialBroker) answerError(token string) error {
 // cancelAll 取消所有 pending(WS 断开时):让每个 await 走失败路径,避免 git 挂着。
 func (b *CredentialBroker) cancelAll() {
 	b.mu.Lock()
-	ps := make([]*pendingCred, 0, len(b.pending))
 	for _, p := range b.pending {
-		ps = append(ps, p)
-	}
-	b.pending = map[string]*pendingCred{}
-	b.mu.Unlock()
-	for _, p := range ps {
 		if p.timer != nil {
 			p.timer.Stop()
 		}
 		select {
 		case <-p.done:
 		default:
+			p.err = errCredCanceled
 			close(p.done)
 		}
+	}
+	b.pending = map[string]*pendingCred{}
+	b.mu.Unlock()
+}
+
+// 命令退出后清理该命令所有远端的答案,其余并行操作不受影响。
+func (b *CredentialBroker) endOperation(token string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, p := range b.pending {
+		if !strings.HasPrefix(id, token+".") {
+			continue
+		}
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		select {
+		case <-p.done:
+		default:
+			p.err = errCredCanceled
+			close(p.done)
+		}
+		delete(b.pending, id)
 	}
 }

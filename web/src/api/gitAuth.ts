@@ -6,6 +6,8 @@ export interface GitAskEvent {
   token: string
   prompt: string
   field: 'username' | 'password'
+  scope: string
+  username: string
 }
 
 export type GitAuthEvent =
@@ -40,6 +42,8 @@ export class GitAuthClient {
             token: data.token,
             prompt: typeof data.prompt === 'string' ? data.prompt : '',
             field: data.field === 'password' ? 'password' : 'username',
+            scope: typeof data.scope === 'string' ? data.scope : '',
+            username: typeof data.username === 'string' ? data.username : '',
           }
           this.onEvent({ type: 'ask', ask })
         }
