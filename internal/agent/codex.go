@@ -41,6 +41,7 @@ type codexDriver struct {
 	lastTurnRequest int                          // 迟到的 RPC 错误不能结束后来的回合
 	approvals       map[string]*codexApproval    // reqID(itemId) → 挂起审批
 	userInputs      map[string]*codexUserInput   // JSON-RPC request id → 挂起提问
+	asyncInputSeen  map[string]bool              // 异步问答 item id 去重(含已回答的卡)
 
 	threadID   string // codex thread id(续聊凭据)
 	turnID     string // 当前回合 id(task_started 带,turn/interrupt 必须指名)
@@ -101,6 +102,7 @@ func newCodexDriver() *codexDriver {
 		pendingMethods: map[int]string{},
 		approvals:      map[string]*codexApproval{},
 		userInputs:     map[string]*codexUserInput{},
+		asyncInputSeen: map[string]bool{},
 		agentToolSeen:  map[string]bool{},
 		agentToolNames: map[string]string{},
 		events:         make(chan Event, 128),
@@ -280,6 +282,11 @@ func codexSandboxPolicy(mode string) map[string]any {
 func (d *codexDriver) Send(text string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.sendTextLocked(text)
+}
+
+// sendTextLocked 发起用户输入回合;调用者须持有 mu。
+func (d *codexDriver) sendTextLocked(text string) error {
 	if d.stdin == nil || d.threadID == "" {
 		return fmt.Errorf("会话未运行")
 	}
@@ -954,28 +961,29 @@ func rawStringOrJoin(raw json.RawMessage) string {
 
 // codexItem item/started|completed 里的 item。
 type codexItem struct {
-	ID               string          `json:"id"`
-	Type             string          `json:"type"`
-	Text             string          `json:"text"`
-	Message          string          `json:"message"`
-	SummaryText      []string        `json:"summary_text"`
-	Content          json.RawMessage `json:"content"`
-	Command          json.RawMessage `json:"command"`
-	Cwd              string          `json:"cwd"`
-	AggregatedOutput string          `json:"aggregatedOutput"`
-	Output           string          `json:"output"`
-	Stderr           string          `json:"stderr"`
-	Error            string          `json:"error"`
-	ExitCode         *int            `json:"exitCode"`
-	Status           string          `json:"status"`
-	Server           string          `json:"server"`
-	Tool             string          `json:"tool"`
-	Name             string          `json:"name"`
-	Arguments        json.RawMessage `json:"arguments"`
-	Changes          json.RawMessage `json:"changes"`
-	Stdout           string          `json:"stdout"`
-	Success          *bool           `json:"success"`
-	Path             string          `json:"path"`
+	ID               string               `json:"id"`
+	Type             string               `json:"type"`
+	Text             string               `json:"text"`
+	Questions        []codexAsyncQuestion `json:"questions"`
+	Message          string               `json:"message"`
+	SummaryText      []string             `json:"summary_text"`
+	Content          json.RawMessage      `json:"content"`
+	Command          json.RawMessage      `json:"command"`
+	Cwd              string               `json:"cwd"`
+	AggregatedOutput string               `json:"aggregatedOutput"`
+	Output           string               `json:"output"`
+	Stderr           string               `json:"stderr"`
+	Error            string               `json:"error"`
+	ExitCode         *int                 `json:"exitCode"`
+	Status           string               `json:"status"`
+	Server           string               `json:"server"`
+	Tool             string               `json:"tool"`
+	Name             string               `json:"name"`
+	Arguments        json.RawMessage      `json:"arguments"`
+	Changes          json.RawMessage      `json:"changes"`
+	Stdout           string               `json:"stdout"`
+	Success          *bool                `json:"success"`
+	Path             string               `json:"path"`
 	// 多智能体 v1 的 collabagenttoolcall item(字段 snake/camel 双拼)。
 	Prompt             string          `json:"prompt"`
 	AgentType          string          `json:"agent_type"`
@@ -1382,6 +1390,9 @@ func (d *codexDriver) handleItem(verb, itemID string, item *codexItem) {
 	switch itemType {
 	case "agentmessage":
 		if verb == "completed" {
+			if d.handleAsyncUserInput(itemID, item.Questions) {
+				return
+			}
 			if text := codexItemText(item); text != "" {
 				d.mu.Lock()
 				d.turnSawAssistant = true

@@ -13,6 +13,49 @@ type codexUserInput struct {
 	threadID  string
 	turnID    string
 	questions []AskQuestion
+	async     bool // 异步助手消息不对应待响应的 JSON-RPC 请求
+}
+
+type codexAsyncQuestion struct {
+	Title   string   `json:"title"`
+	Options []string `json:"options"`
+}
+
+// request_user_input_async 发出 agentMessage.questions,不发服务端 RPC 请求。
+// 问题在回合完成后仍有效,答案经用户输入回传。
+func (d *codexDriver) handleAsyncUserInput(itemID string, questions []codexAsyncQuestion) bool {
+	qs := make([]AskQuestion, 0, len(questions))
+	for i, q := range questions {
+		if strings.TrimSpace(q.Title) == "" {
+			continue
+		}
+		opts := make([]AskOption, 0, len(q.Options))
+		for _, label := range q.Options {
+			if strings.TrimSpace(label) != "" {
+				opts = append(opts, AskOption{Label: label})
+			}
+		}
+		question := AskQuestion{ID: fmt.Sprintf("q-%d", i), Question: q.Title, Required: true, Options: opts}
+		if len(opts) > 0 {
+			question.DefaultAnswer = opts[0].Label
+		}
+		qs = append(qs, question)
+	}
+	if len(qs) == 0 {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.asyncInputSeen[itemID] || d.stdin == nil {
+		return true
+	}
+	d.asyncInputSeen[itemID] = true
+	reqID := "codex-async-input-" + itemID
+	d.userInputs[reqID] = &codexUserInput{questions: qs, threadID: d.threadID, async: true}
+	d.turnSawTool, d.turnSawUserInput = true, true
+	blocking := false
+	d.emit(Event{Kind: KindAskUser, Payload: &AskUserPayload{ReqID: reqID, Questions: qs, Blocking: &blocking}})
+	return true
 }
 
 // handleUserInput 与 stdout 通知顺序执行,注册后立即返回。
@@ -92,6 +135,35 @@ func (d *codexDriver) Answer(reqID string, answers map[string][]string) error {
 	if p == nil {
 		return fmt.Errorf("问题不存在或已回答: %s", reqID)
 	}
+	if p.async {
+		if answers != nil {
+			var lines []string
+			for _, q := range p.questions {
+				if a := answers[q.ID]; len(a) > 0 {
+					lines = append(lines, q.Question+"\n回答："+strings.Join(a, "、"))
+				}
+			}
+			if len(lines) == 0 {
+				return fmt.Errorf("请至少回答一个问题")
+			}
+			text := "回答你之前的提问：\n\n" + strings.Join(lines, "\n\n")
+			if d.turnActive {
+				if d.turnID == "" {
+					return fmt.Errorf("回合正在启动,请稍后提交回答")
+				}
+				if err := d.asyncCall("turn/steer", map[string]any{
+					"threadId": d.threadID, "expectedTurnId": d.turnID,
+					"input": []any{map[string]any{"type": "text", "text": text}},
+				}); err != nil {
+					return err
+				}
+			} else if err := d.sendTextLocked(text); err != nil {
+				return err
+			}
+		}
+		delete(d.userInputs, reqID)
+		return nil
+	}
 	out := map[string]any{}
 	for _, q := range p.questions {
 		if a := answers[q.ID]; len(a) > 0 {
@@ -130,6 +202,10 @@ func (d *codexDriver) answerForHistory(reqID string, answers map[string][]string
 // 回合结束和进程退出也调用,兼容不发送 serverRequest/resolved 的旧版本。
 func (d *codexDriver) cancelUserInputsLocked(threadID, turnID string, requestID json.RawMessage) {
 	for id, p := range d.userInputs {
+		// 异步问答跨回合保留,只有进程退出才失效。
+		if p.async && d.stdin != nil {
+			continue
+		}
 		if (threadID != "" && p.threadID != "" && p.threadID != threadID) ||
 			(turnID != "" && p.turnID != "" && p.turnID != turnID) ||
 			(len(requestID) > 0 && !bytes.Equal(p.id, requestID)) {

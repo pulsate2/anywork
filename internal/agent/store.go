@@ -222,15 +222,16 @@ type AskUserPayload struct {
 
 // AskQuestion 一个问题。Options 空 = 自由文本(codex 的 editor/占位符场景)。
 type AskQuestion struct {
-	ID          string      `json:"id"`
-	Header      string      `json:"header,omitempty"`
-	Question    string      `json:"question"`
-	Multi       bool        `json:"multi,omitempty"`
-	Required    bool        `json:"required,omitempty"`
-	Options     []AskOption `json:"options,omitempty"`
-	Placeholder string      `json:"placeholder,omitempty"`
-	AllowOther  *bool       `json:"allowOther,omitempty"` // 缺省允许自填,兼容 Claude/旧记录
-	Secret      bool        `json:"secret,omitempty"`
+	ID            string      `json:"id"`
+	Header        string      `json:"header,omitempty"`
+	Question      string      `json:"question"`
+	Multi         bool        `json:"multi,omitempty"`
+	Required      bool        `json:"required,omitempty"`
+	Options       []AskOption `json:"options,omitempty"`
+	Placeholder   string      `json:"placeholder,omitempty"`
+	AllowOther    *bool       `json:"allowOther,omitempty"` // 缺省允许自填,兼容 Claude/旧记录
+	Secret        bool        `json:"secret,omitempty"`
+	DefaultAnswer string      `json:"defaultAnswer,omitempty"` // 仅预选,仍需用户提交
 }
 
 // AskOption 一个选项。Preview 是单选题的预览内容(markdown,官方客户端

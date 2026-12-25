@@ -32,6 +32,18 @@ const texts = reactive<Record<string, string>>({})
 const otherSel = reactive<Record<string, boolean>>({})
 const otherTexts = reactive<Record<string, string>>({})
 
+// 新版 Codex 的异步问答默认预选首项,预选不会触发提交。
+watch(() => props.ask.reqId, () => {
+  for (const state of [picked, texts, otherSel, otherTexts]) {
+    for (const key of Object.keys(state)) delete state[key]
+  }
+  for (const q of props.ask.questions) {
+    if (q.defaultAnswer && q.options?.some((o) => o.label === q.defaultAnswer)) {
+      picked[q.id] = [q.defaultAnswer]
+    }
+  }
+}, { immediate: true })
+
 const total = computed(() => Math.max(1, props.ask.questions.length))
 // questions 比 step 短(异常数据)时夹住,渲染层不炸。
 const cur = computed(() => props.ask.questions[Math.min(step.value, total.value - 1)])

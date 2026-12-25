@@ -405,6 +405,7 @@ export interface AgentAskUser {
     placeholder?: string
     allowOther?: boolean
     secret?: boolean
+    defaultAnswer?: string
   }[]
 }
 
