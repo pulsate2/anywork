@@ -43,6 +43,18 @@ const client = new TermClient(handleEvent)
 
 const sessions = ref<TermSummary[]>([])
 const activeId = ref<string | null>(null)
+// 同一标签页切页、刷新后接回上次确认附加的终端,不同标签页各记各的。
+const LAST_SESSION_KEY = 'lr.term.lastSession'
+function lastSession(): string | null {
+  try { return sessionStorage.getItem(LAST_SESSION_KEY) || null }
+  catch { return null }
+}
+function rememberSession(id: string | null) {
+  try {
+    if (id) sessionStorage.setItem(LAST_SESSION_KEY, id)
+    else sessionStorage.removeItem(LAST_SESSION_KEY)
+  } catch { /* 浏览器禁用存储时,仍可正常使用终端。 */ }
+}
 const showSessionList = ref(false)
 const showNewModal = ref(false)
 const showCmdModal = ref(false)
@@ -282,7 +294,7 @@ let terminalEpoch = 0
 let sentCols = 0
 let sentRows = 0
 
-// 进入页面后自动附加到最新会话。只认首次列表响应:之后的 list()(新建/结束/退出触发)
+// 进入页面优先接回上次窗口,无记录时附加最新会话。只认首次列表响应:之后的 list()(新建/结束/退出触发)
 // 不能再自动跳转,否则用户结束当前会话就会被塞进另一个会话。
 let autoAttachDone = false
 
@@ -324,6 +336,8 @@ function handleEvent(e: any) {
       // 回放帧到这里已经全部发出(服务端先推回放再发本帧),后续输出不用再排稳定化。
       pendingAttachSettle = false
       activeId.value = e.session.id
+      autoAttachDone = true
+      rememberSession(e.session.id)
       const epoch = terminalEpoch
       nextTick(() => {
         if (disposed || epoch !== terminalEpoch) return
@@ -340,6 +354,7 @@ function handleEvent(e: any) {
       if (resumeTarget) {
         const want = resumeTarget
         resumeTarget = null
+        autoAttachDone = true
         if ((e.list as TermSummary[]).some((s) => s.id === want && !s.dead)) attachById(want)
         else {
           releaseActive()
@@ -627,7 +642,7 @@ async function connect(notify = false) {
   netState.value = 'ok'
   // 不直接 attach 回 activeId:那个会话可能在断线期间已经退出并被回收,
   // attach 失败只会回一句笼统的 error,分不清是哪种情况。先要列表,在 handleEvent 里判。
-  resumeTarget = activeId.value
+  resumeTarget = activeId.value ?? (!autoAttachDone ? lastSession() : null)
   client.list()
 }
 
@@ -733,6 +748,7 @@ function createSession() {
   if (ws) store.select(ws.id)
   // 新建了就不再接回原会话。
   resumeTarget = null
+  autoAttachDone = true
   // 切换前整屏重置:新会话从空回放开始,避免上个会话的残留输出盖在新终端上。
   resetTerm()
   activeId.value = null
@@ -766,6 +782,7 @@ function attachSession(sum: TermSummary) {
 function attachById(id: string) {
   // 用户自己选了会话,重连那份"接回原会话"的意图就作废了,否则列表一到会把他拽回去。
   resumeTarget = null
+  autoAttachDone = true
   // 切换前整屏重置,避免上一个会话的内容残留(clear() 会留下当前提示行)。
   resetTerm()
   activeId.value = id
@@ -792,6 +809,8 @@ function killSession(id: string) {
 function releaseActive() {
   client.detach()
   resumeTarget = null
+  autoAttachDone = true
+  rememberSession(null)
   activeId.value = null
   pendingAttachSettle = false
   sentCols = 0
