@@ -56,7 +56,7 @@ const missing = computed(() =>
 )
 
 function toggle(q: (typeof props.ask.questions)[number], label: string) {
-  if (done.value) return
+  if (done.value || props.busy) return
   const curSel = picked[q.id] ?? []
   if (q.multi) {
     picked[q.id] = curSel.includes(label) ? curSel.filter((x) => x !== label) : [...curSel, label]
@@ -68,7 +68,7 @@ function toggle(q: (typeof props.ask.questions)[number], label: string) {
 
 // 「其他」:单选清掉已选选项并独占;多选只是切换。
 function toggleOther(q: (typeof props.ask.questions)[number]) {
-  if (done.value) return
+  if (done.value || props.busy || q.allowOther === false) return
   if (!q.multi) picked[q.id] = []
   otherSel[q.id] = !otherSel[q.id]
 }
@@ -99,6 +99,7 @@ function next() {
 }
 
 function submit() {
+  if (done.value || props.busy) return
   // 全量校验:第一道没答的题跳回去就地提示。
   const first = missing.value[0]
   if (first !== undefined) {
@@ -117,6 +118,7 @@ function submit() {
 
 // 已答态每题结论:多选拼顿号、自由文本原样。
 function resultText(q: (typeof props.ask.questions)[number]): string {
+  if (q.secret && props.result?.answers?.[q.id]?.length) return '••••••'
   return props.result?.answers?.[q.id]?.join('、') ?? ''
 }
 
@@ -139,7 +141,7 @@ watch(done, (d) => {
       <span v-if="done" class="ask-verdict" :class="result?.cancelled ? 'no' : 'ok'">
         {{ result?.cancelled ? '已取消' : '已回答' }}
       </span>
-      <span v-else class="ask-wait">等待你的回答</span>
+      <span v-else class="ask-wait">{{ ask.blocking === false ? '可继续操作，等待回答' : '等待你的回答' }}</span>
     </div>
 
     <!-- 已答态:历史回放,各题结论一列(不需要再分步) -->
@@ -165,6 +167,7 @@ watch(done, (d) => {
             <button
               v-for="o in cur.options" :key="o.label" type="button"
               class="ask-opt" :class="{ on: picked[cur.id]?.includes(o.label) }"
+              :disabled="busy"
               @click="toggle(cur, o.label)"
             >
               <!-- 单选/多选控件(hapi 同款:圆点 / 对勾) -->
@@ -180,7 +183,7 @@ watch(done, (d) => {
               </span>
             </button>
             <!-- 「其他」自填项(hapi 同款):选中后展开输入框 -->
-            <button type="button" class="ask-opt" :class="{ on: otherSel[cur.id] }" @click="toggleOther(cur)">
+            <button v-if="cur.allowOther !== false" type="button" class="ask-opt" :class="{ on: otherSel[cur.id] }" :disabled="busy" @click="toggleOther(cur)">
               <span class="ask-opt-control" :class="cur.multi ? 'check' : 'radio'">
                 <svg v-if="cur.multi && otherSel[cur.id]" viewBox="0 0 16 16" fill="none">
                   <path d="M3.5 8.2l2.8 2.8 6.2-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -195,6 +198,7 @@ watch(done, (d) => {
           </div>
           <n-input
             v-if="otherSel[cur.id]" :value="otherTexts[cur.id] || ''" size="small"
+            :type="cur.secret ? 'password' : 'text'" :disabled="busy"
             class="ask-other-input" placeholder="或输入您自己的答案…"
             @update:value="(v: string) => onOtherInput(cur, v)"
           />
@@ -204,8 +208,9 @@ watch(done, (d) => {
         </template>
         <n-input
           v-else v-model:value="texts[cur.id]" size="small"
+          :type="cur.secret ? 'password' : 'text'" :disabled="busy"
           :placeholder="cur.placeholder || '输入回答'"
-          @keydown.enter.prevent="total > 1 ? next() : submit()"
+          @keydown.enter.prevent="step < total - 1 ? next() : submit()"
         />
       </div>
 
@@ -230,7 +235,7 @@ watch(done, (d) => {
   max-width: 100%;
 }
 .ask.done { border-color: rgba(127, 127, 127, .3); }
-.ask-top { display: flex; align-items: center; gap: 8px; }
+.ask-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ask-title { font-weight: 600; font-size: 13px; }
 .ask-count {
   font-family: ui-monospace, monospace; font-size: 11px;
@@ -267,6 +272,7 @@ watch(done, (d) => {
   color: inherit; font: inherit; min-height: 44px;
 }
 .ask-opt.on { border-color: var(--lr-accent, #63e2b7); background: rgba(99, 226, 183, .08); }
+.ask-opt:disabled { cursor: default; opacity: .6; }
 .ask-opt-control {
   flex: none; width: 16px; height: 16px;
   display: inline-flex; align-items: center; justify-content: center;

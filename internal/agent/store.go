@@ -217,6 +217,7 @@ type SystemInfoPayload struct {
 type AskUserPayload struct {
 	ReqID     string        `json:"reqId"`
 	Questions []AskQuestion `json:"questions"`
+	Blocking  *bool         `json:"blocking,omitempty"` // 缺省为阻塞;新版 Codex 可边执行边等回答
 }
 
 // AskQuestion 一个问题。Options 空 = 自由文本(codex 的 editor/占位符场景)。
@@ -228,6 +229,8 @@ type AskQuestion struct {
 	Required    bool        `json:"required,omitempty"`
 	Options     []AskOption `json:"options,omitempty"`
 	Placeholder string      `json:"placeholder,omitempty"`
+	AllowOther  *bool       `json:"allowOther,omitempty"` // 缺省允许自填,兼容 Claude/旧记录
+	Secret      bool        `json:"secret,omitempty"`
 }
 
 // AskOption 一个选项。Preview 是单选题的预览内容(markdown,官方客户端

@@ -154,7 +154,7 @@ func (d *codexDriver) finishCodexTurn(id, status string, e codexTurnError) {
 	// 某些上游代理会返回不完整的 Responses 流。Codex core 可能已经
 	// 把这个协议错误写到 stderr,但仍发一个 completed 终态;没有这层兜底
 	// 时用户只会看到“回合完成”,误以为 API 正常工作。
-	if !failed && !d.turnSawAssistant {
+	if !failed && !d.turnSawAssistant && !d.turnSawUserInput {
 		failed = true
 		e.Message = firstNonEmpty(e.Message, d.turnProtocolError, "Codex 回合完成但没有收到助手正文，当前 API 或模型可能不兼容 Codex Responses 协议")
 		if d.turnFallbackError != "" {
@@ -184,6 +184,7 @@ func (d *codexDriver) finishCodexTurn(id, status string, e codexTurnError) {
 	if id != "" {
 		d.lastFinishedTurn = id
 	}
+	d.cancelUserInputsLocked(d.threadID, id, nil)
 	d.turnID = ""
 	d.turnActive = false
 	if e.Message == "" {

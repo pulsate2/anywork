@@ -267,6 +267,8 @@ web/src/components/agent/
 - 审批卡片是**最高优先级元素**:出现在输入框正上方,不只埋在时间线里——手机上错过审批 = agent 干等。
 - Composer 软键盘适配沿用软键盘双信号方案(遮挡量/是否弹出分开测)。
 - 工具卡片内容截断展示(diff 只渲染前 N 行 + 展开按钮),防长输出把手机滚穿。
+- Codex 结构化提问通过 `item/tool/requestUserInput` 接入选项卡,保留问题标题、选项说明、自填许可和敏感输入标记。初始化声明 `experimentalApi`,在本次 thread 的 config 中开启 `features.default_mode_request_user_input`,不改写用户的 Codex 配置。回答为 `{answers:{问题ID:{answers:[标签或文本]}}}`,跳过为 `{answers:{}}`。
+- 提问按 JSON-RPC 请求 id 隔离,兼容数字和字符串 id。`isBlocking=false` 的提问允许继续输入;缺省保持旧版阻塞行为。`serverRequest/resolved`、回合结束和进程退出会关闭失效卡片。敏感答案只发往 Codex,消息历史和推送使用遮挡文本。
 - 会话列表顶部「清理」入口:手动清理(选天数 → dryRun 显示「将清理 X 个已结束会话,清理后无法再续聊」→ 确认)+ 自动清理开关(默认关,开启文案见 5.7)+ 最近一次自动清理结果。
 
 ---

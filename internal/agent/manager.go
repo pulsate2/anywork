@@ -794,12 +794,18 @@ func (m *Manager) Answer(sessionID, reqID string, answers map[string][]string) e
 	if ls == nil {
 		return fmt.Errorf("会话不在运行: %s", sessionID)
 	}
+	historyAnswers := answers
+	if redactor, ok := ls.driver.(interface {
+		answerForHistory(string, map[string][]string) map[string][]string
+	}); ok {
+		historyAnswers = redactor.answerForHistory(reqID, answers)
+	}
 	if err := ls.driver.Answer(reqID, answers); err != nil {
 		return err
 	}
 	stored, err := m.append(ls, &Event{
 		Kind:    KindAskUserResult,
-		Payload: &AskUserResultPayload{ReqID: reqID, Answers: answers, Cancelled: answers == nil},
+		Payload: &AskUserResultPayload{ReqID: reqID, Answers: historyAnswers, Cancelled: answers == nil},
 	})
 	if err == nil {
 		m.broadcast(ls, stored)

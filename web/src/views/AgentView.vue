@@ -763,7 +763,7 @@ const pendingApproval = computed(() =>
   cards.value.some((c) => (c.kind === 'approval' && !c.resolved) || (c.kind === 'tool' && c.pendingReq && !c.resolved)),
 )
 const pendingAsk = computed(() =>
-  cards.value.some((c) => c.kind === 'askuser' && !c.askResult),
+  cards.value.some((c) => c.kind === 'askuser' && !c.askResult && c.ask?.blocking !== false),
 )
 
 // ---- 流式输出(瞬态增量,不进 messages) ----

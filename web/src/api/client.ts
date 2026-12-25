@@ -394,6 +394,7 @@ export interface AgentSystemInfo {
 // preview 是单选题选项的预览内容(markdown,官方客户端选中时旁边展示)。
 export interface AgentAskUser {
   reqId: string
+  blocking?: boolean
   questions: {
     id: string
     header?: string
@@ -402,6 +403,8 @@ export interface AgentAskUser {
     required?: boolean
     options?: { label: string; description?: string; preview?: string }[]
     placeholder?: string
+    allowOther?: boolean
+    secret?: boolean
   }[]
 }
 

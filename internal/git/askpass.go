@@ -149,9 +149,9 @@ func (s *credServer) serveOnce(timeout time.Duration) error {
 	if token != s.token {
 		return errBadCredToken
 	}
-	// fetch --all 等命令可能依次访问多个站点,每个认证地址独立询问和缓存答案。
-	scope, _ := credentialTarget(prompt)
-	challenge := token + "." + base64.RawURLEncoding.EncodeToString([]byte(scope))
+	// 每个完整仓库地址独立询问;持久保存时再按其所属用户/组织合并。
+	target, _ := credentialRequestTarget(prompt)
+	challenge := token + "." + base64.RawURLEncoding.EncodeToString([]byte(target))
 	ans, err := s.broker.await(challenge, prompt, guessField(prompt), timeout)
 	if err != nil {
 		return err

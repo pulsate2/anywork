@@ -17,8 +17,8 @@ import (
 )
 
 // codexDriver:spawn `codex app-server`,行分隔 JSON-RPC over stdio。
-// 协议形状对齐 hapi 的 codexAppServerClient.ts / appServerEventConverter.ts /
-// appServerPermissionAdapter.ts(DESIGN-AGENT.md 4.2,无正式文档,以 hapi 实测为准):
+// 协议以 Codex app-server 文档及 CLI 生成的 JSON Schema 为准
+// (https://developers.openai.com/codex/app-server/):
 //
 //	→ {"id":1,"method":"initialize","params":{"clientInfo":{…}}},再通知 initialized
 //	→ {"id":2,"method":"thread/start","params":{cwd,approvalPolicy,sandbox}} ← {thread:{id}}
@@ -36,11 +36,11 @@ type codexDriver struct {
 	restarting atomic.Bool
 
 	nextID          int
-	pending         map[int]chan json.RawMessage       // RPC 响应
-	pendingMethods  map[int]string                     // 异步 turn/start 失败也必须收回 running
-	lastTurnRequest int                                // 迟到的 RPC 错误不能结束后来的回合
-	approvals       map[string]*codexApproval          // reqID(itemId) → 挂起审批
-	userInputs      map[string]chan *userInputDecision // reqID(itemId) → 提问回答(nil = 取消)
+	pending         map[int]chan json.RawMessage // RPC 响应
+	pendingMethods  map[int]string               // 异步 turn/start 失败也必须收回 running
+	lastTurnRequest int                          // 迟到的 RPC 错误不能结束后来的回合
+	approvals       map[string]*codexApproval    // reqID(itemId) → 挂起审批
+	userInputs      map[string]*codexUserInput   // JSON-RPC request id → 挂起提问
 
 	threadID   string // codex thread id(续聊凭据)
 	turnID     string // 当前回合 id(task_started 带,turn/interrupt 必须指名)
@@ -68,6 +68,7 @@ type codexDriver struct {
 	// 远端只看到“回合完成”而不知道 API 实际没有产出可显示的回答。
 	turnSawAssistant  bool
 	turnSawTool       bool
+	turnSawUserInput  bool
 	turnProtocolError string
 	turnFallbackDone  bool
 	turnFallbackError string
@@ -99,7 +100,7 @@ func newCodexDriver() *codexDriver {
 		pending:        map[int]chan json.RawMessage{},
 		pendingMethods: map[int]string{},
 		approvals:      map[string]*codexApproval{},
-		userInputs:     map[string]chan *userInputDecision{},
+		userInputs:     map[string]*codexUserInput{},
 		agentToolSeen:  map[string]bool{},
 		agentToolNames: map[string]string{},
 		events:         make(chan Event, 128),
@@ -182,7 +183,7 @@ func (d *codexDriver) handshake(resumeID string) error {
 	initTimeout := 30 * time.Second
 	if _, err := d.call("initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "lightremote", "version": "1.0"},
-		"capabilities": nil,
+		"capabilities": map[string]any{"experimentalApi": true},
 	}, initTimeout); err != nil {
 		return fmt.Errorf("codex 协议握手失败(版本不兼容?): %w", err)
 	}
@@ -192,6 +193,8 @@ func (d *codexDriver) handshake(resumeID string) error {
 		"cwd":            d.cwd,
 		"approvalPolicy": codexApprovalPolicy(d.permMode),
 		"sandbox":        codexSandboxMode(d.permMode),
+		// 只覆盖本次 app-server 会话,让普通模式也能使用结构化提问。
+		"config": map[string]any{"features.default_mode_request_user_input": true},
 	}
 	if d.model != "" {
 		params["model"] = d.model
@@ -292,6 +295,7 @@ func (d *codexDriver) Send(text string) error {
 		d.lastErrorReported = false
 		d.turnSawAssistant = false
 		d.turnSawTool = false
+		d.turnSawUserInput = false
 		d.turnProtocolError = ""
 		d.turnFallbackDone = false
 		d.turnFallbackError = ""
@@ -473,117 +477,6 @@ func approveCode(allow, session bool) int {
 	return 1
 }
 
-// userInputDecision 提问的回答;nil = 取消。
-type userInputDecision struct {
-	answers map[string][]string // 问题 id → 选中的选项 label / 自由文本
-}
-
-// Answer 回答一个 ask_user 请求(见 Driver 接口)。answers=nil 表示取消。
-func (d *codexDriver) Answer(reqID string, answers map[string][]string) error {
-	d.mu.Lock()
-	ch := d.userInputs[reqID]
-	if ch != nil {
-		delete(d.userInputs, reqID)
-	}
-	d.mu.Unlock()
-	if ch == nil {
-		return fmt.Errorf("问题不存在或已回答: %s", reqID)
-	}
-	if answers == nil {
-		ch <- nil
-	} else {
-		ch <- &userInputDecision{answers: answers}
-	}
-	return nil
-}
-
-// handleUserInput item/tool/requestUserInput:codex 的结构化提问。params 即
-// 工具输入 {itemId, questions:[{id,question,required,multiple,options,…}]},
-// 归一成 ask_user 事件挂起等 Answer;答复形状是嵌套的
-// {decision:"accept", answers:{<问题id>:{answers:[…]}}}(与 claude 的扁平
-// answers 不同,hapi appServerPermissionAdapter 踩过的形状)。
-func (d *codexDriver) handleUserInput(msg *jsonrpcLine) {
-	var p struct {
-		ItemID    string `json:"itemId"`
-		Questions []struct {
-			ID          string `json:"id"`
-			Question    string `json:"question"`
-			Required    *bool  `json:"required"`
-			Multiple    bool   `json:"multiple"`
-			Placeholder string `json:"placeholder"`
-			Options     []struct {
-				Label       string `json:"label"`
-				Description string `json:"description"`
-				Preview     string `json:"preview"`
-			} `json:"options"`
-		} `json:"questions"`
-	}
-	json.Unmarshal(msg.Params, &p)
-
-	qs := make([]AskQuestion, 0, len(p.Questions))
-	for _, q := range p.Questions {
-		if strings.TrimSpace(q.Question) == "" {
-			continue
-		}
-		id := q.ID
-		if id == "" {
-			id = fmt.Sprintf("q-%d", len(qs))
-		}
-		opts := make([]AskOption, 0, len(q.Options))
-		for _, o := range q.Options {
-			if strings.TrimSpace(o.Label) == "" {
-				continue
-			}
-			opts = append(opts, AskOption{Label: o.Label, Description: o.Description, Preview: o.Preview})
-		}
-		qs = append(qs, AskQuestion{
-			ID:          id,
-			Question:    q.Question,
-			Multi:       q.Multiple,
-			Required:    q.Required == nil || *q.Required,
-			Options:     opts,
-			Placeholder: q.Placeholder,
-		})
-	}
-	if len(qs) == 0 {
-		// 形状不认识:取消让 agent 自己绕开,免得挂死回合。
-		d.respond(msg.ID, map[string]any{"decision": "cancel"})
-		return
-	}
-
-	reqID := p.ItemID
-	if reqID == "" {
-		reqID = fmt.Sprintf("ask-%d", time.Now().UnixNano())
-	}
-	ch := make(chan *userInputDecision, 1)
-	d.mu.Lock()
-	if d.stdin == nil {
-		d.mu.Unlock()
-		return
-	}
-	d.userInputs[reqID] = ch
-	d.mu.Unlock()
-
-	d.emit(Event{Kind: KindAskUser, Payload: &AskUserPayload{ReqID: reqID, Questions: qs}})
-
-	dec := <-ch
-	d.mu.Lock()
-	delete(d.userInputs, reqID)
-	d.mu.Unlock()
-	// 进程死掉时 waitExit 已把 stdin 置 nil,respond 自己会跳过,无需特判。
-	if dec == nil {
-		d.respond(msg.ID, map[string]any{"decision": "cancel"})
-		return
-	}
-	answers := map[string]any{}
-	for _, q := range qs {
-		if sel := dec.answers[q.ID]; len(sel) > 0 {
-			answers[q.ID] = map[string]any{"answers": sel}
-		}
-	}
-	d.respond(msg.ID, map[string]any{"decision": "accept", "answers": answers})
-}
-
 func (d *codexDriver) PendingRequests() []PermissionReqPayload {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -671,13 +564,7 @@ func (d *codexDriver) waitExit(cmd *exec.Cmd, procDone chan struct{}) {
 		}
 	}
 	d.approvals = map[string]*codexApproval{}
-	for _, ch := range d.userInputs {
-		select {
-		case ch <- nil:
-		default:
-		}
-	}
-	d.userInputs = map[string]chan *userInputDecision{}
+	d.cancelUserInputsLocked("", "", nil)
 	d.mu.Unlock()
 	d.doneOnce.Do(func() { close(d.done) })
 	// 关流这步必须和 emit 互斥(见 emit):读循环手里没消化的行还在往外发。
@@ -748,7 +635,7 @@ func stripTerminalANSI(s string) string {
 // jsonrpcLine stdout 一行的三种身份:响应(有 id 无 method)、
 // 服务端请求(有 id 有 method)、通知(无 id)。
 type jsonrpcLine struct {
-	ID     *int            `json:"id"` // nil = 通知
+	ID     json.RawMessage `json:"id"` // nil = 通知;请求 id 可以是数字或字符串
 	Method string          `json:"method"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
@@ -830,7 +717,7 @@ func (d *codexDriver) notify(method string, params any) {
 }
 
 // respond 给服务端请求回结果。失败静默(进程已死时无计可施)。
-func (d *codexDriver) respond(id *int, result any) {
+func (d *codexDriver) respond(id json.RawMessage, result any) {
 	if id == nil {
 		return
 	}
@@ -839,8 +726,20 @@ func (d *codexDriver) respond(id *int, result any) {
 	if d.stdin == nil {
 		return
 	}
-	b, _ := json.Marshal(map[string]any{"id": *id, "result": result})
-	d.stdin.Write(append(b, '\n'))
+	_ = d.respondLocked(id, result)
+}
+
+// respondLocked 保留服务器原始请求 id 的类型。调用者须持有 mu。
+func (d *codexDriver) respondLocked(id json.RawMessage, result any) error {
+	if d.stdin == nil {
+		return fmt.Errorf("会话未运行")
+	}
+	b, err := json.Marshal(map[string]any{"id": id, "result": result})
+	if err != nil {
+		return err
+	}
+	_, err = d.stdin.Write(append(b, '\n'))
+	return err
 }
 
 func (d *codexDriver) readStdout(r io.Reader) {
@@ -862,7 +761,12 @@ func (d *codexDriver) readStdout(r io.Reader) {
 		case msg.Method == "":
 			d.handleRPCResponse(&msg)
 		case msg.ID != nil:
-			go d.handleServerRequest(&msg)
+			if msg.Method == "item/tool/requestUserInput" {
+				// 注册提问必须与后续 resolved 通知保持读取顺序。
+				d.handleUserInput(&msg)
+			} else {
+				go d.handleServerRequest(&msg)
+			}
 		default:
 			d.handleNotification(msg.Method, msg.Params)
 		}
@@ -872,14 +776,15 @@ func (d *codexDriver) readStdout(r io.Reader) {
 // handleRPCResponse 把响应回填给等待中的 call;错误响应顺手转成 error 事件
 // (asyncCall 的失败没有别的透出渠道)。
 func (d *codexDriver) handleRPCResponse(msg *jsonrpcLine) {
-	if msg.ID == nil {
+	var id int
+	if json.Unmarshal(msg.ID, &id) != nil {
 		return
 	}
 	d.mu.Lock()
-	ch := d.pending[*msg.ID]
-	method := d.pendingMethods[*msg.ID]
-	delete(d.pending, *msg.ID)
-	delete(d.pendingMethods, *msg.ID)
+	ch := d.pending[id]
+	method := d.pendingMethods[id]
+	delete(d.pending, id)
+	delete(d.pendingMethods, id)
 	d.mu.Unlock()
 	if ch == nil {
 		return
@@ -892,7 +797,7 @@ func (d *codexDriver) handleRPCResponse(msg *jsonrpcLine) {
 			d.mu.Lock()
 			// 已有 turnID 说明另一回合仍在推进(插话被拒绝,或迟到的
 			// 请求错误)。它的终态仍应交给 turn/completed,不能提前回 idle。
-			if *msg.ID == d.lastTurnRequest && d.turnID == "" {
+			if id == d.lastTurnRequest && d.turnID == "" {
 				d.turnActive = false
 				d.turnEndLocked()
 				d.emit(Event{Kind: KindStatus, Payload: &StatusPayload{State: StatusIdle}})
@@ -1197,6 +1102,17 @@ func (d *codexDriver) handleNotification(method string, params json.RawMessage) 
 	}
 
 	switch method {
+	case "serverRequest/resolved":
+		var p struct {
+			ThreadID  string          `json:"threadId"`
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(params, &p) == nil && len(p.RequestID) > 0 {
+			d.mu.Lock()
+			d.cancelUserInputsLocked(p.ThreadID, "", p.RequestID)
+			d.mu.Unlock()
+		}
+
 	case "item/started", "item/completed":
 		var p codexItemParams
 		if json.Unmarshal(params, &p) != nil {

@@ -1,5 +1,6 @@
 // localStorage 只存服务端加密的凭据,不保存 Token、密码或解密密钥。
-const STORAGE_KEY = 'lr.git.credentials.v1'
+// 旧版按站点保存的条目不自动归给某个用户,需在新范围内重新确认并保存。
+const STORAGE_KEY = 'lr.git.credentials.v2'
 
 export interface SavedGitCredential {
   credential: string

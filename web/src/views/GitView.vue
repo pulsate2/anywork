@@ -1105,14 +1105,14 @@ watch(() => store.currentPath, (p) => {
     <!-- 交互式认证:远端要求账号密码(推送/拉取被 git 阻塞时弹出)。独立顶层弹窗。 -->
     <n-modal v-model:show="askModal" preset="card" title="Git 远端认证" :mask-closable="false"
       :closable="false" style="width: 92%; max-width: 460px">
-      <div class="git-hint git-auth-target">{{ askScope || askPrompt }}</div>
+      <div class="git-hint git-auth-target">{{ askScope ? `用户/组织：${askScope}` : askPrompt }}</div>
       <n-form label-placement="top" :show-feedback="false">
         <n-form-item label="认证方式">
           <n-select v-model:value="askMode" :disabled="askUseSaved || askSubmitting"
             :options="[{ label: '用户名和密码', value: 'password' }, { label: '仅 Token', value: 'token' }]" />
         </n-form-item>
         <div v-if="askUseSaved" class="git-saved-credential">
-          <span>使用此远端已保存的凭据</span>
+          <span>使用此用户/组织已保存的凭据</span>
           <n-button size="small" quaternary :disabled="askSubmitting" @click="askUseSaved = false">重新输入</n-button>
         </div>
         <n-form-item v-if="!askUseSaved && askMode === 'password'" label="用户名">
@@ -1127,7 +1127,8 @@ watch(() => store.currentPath, (p) => {
         <n-checkbox v-model:checked="askRemember" :disabled="!askScope || askSubmitting">保存凭据（仅此浏览器）</n-checkbox>
       </n-form>
       <div v-if="askMode === 'token' && !askUseSaved" class="git-hint">只需填写 Token,自动补齐认证用户名。</div>
-      <div class="git-hint">{{ askRemember ? '凭据将加密保存在此浏览器,下次可直接使用。' : '凭据仅用于本次操作,不会保存。' }}</div>
+      <div v-if="!askScope" class="git-hint">无法识别仓库所属用户或组织,本次不保存凭据。</div>
+      <div class="git-hint">{{ askRemember ? '凭据将加密保存在此浏览器,同一用户或组织下的仓库可复用。' : '凭据仅用于本次操作,不会保存。' }}</div>
       <n-button v-if="askSaved" size="small" quaternary type="error" :disabled="askSubmitting" @click="forgetAskCredential">清除已保存凭据</n-button>
       <template #footer>
         <div class="modal-footer">

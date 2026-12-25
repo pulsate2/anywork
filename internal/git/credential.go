@@ -61,8 +61,8 @@ var (
 
 var credentialURL = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
 
-// 与 Git 的 HTTP 凭据作用域一致,保留协议、主机、端口和路径,排除账号及 URL 密码。
-func credentialTarget(prompt string) (scope, username string) {
+// 认证请求地址保留完整仓库路径,用于隔离一次操作中的不同仓库,排除账号及 URL 密码。
+func credentialRequestTarget(prompt string) (target, username string) {
 	u, err := url.Parse(credentialURL.FindString(prompt))
 	if err != nil || u.Host == "" {
 		return "", ""
@@ -73,6 +73,32 @@ func credentialTarget(prompt string) (scope, username string) {
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Host = strings.ToLower(u.Host)
 	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	u.ForceQuery = false
+	return u.String(), username
+}
+
+// 保存范围 = 站点 + 仓库所属命名空间。最后一段为仓库名,其余路径保留,
+// 兼容 alice/repo 和 group/subgroup/repo。缺少所属用户时不退回站点级保存。
+func credentialTarget(prompt string) (scope, username string) {
+	target, username := credentialRequestTarget(prompt)
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" {
+		return "", username
+	}
+	path := strings.TrimSuffix(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		return "", username
+	}
+	for i, part := range parts {
+		decoded, err := url.PathUnescape(part)
+		if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\\x00\r\n") {
+			return "", username
+		}
+		parts[i] = decoded
+	}
+	u.Path = "/" + strings.Join(parts[:len(parts)-1], "/")
+	u.RawPath = ""
 	return u.String(), username
 }
 

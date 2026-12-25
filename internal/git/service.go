@@ -172,7 +172,9 @@ func (s *Service) runWithCreds(dir string, broker *CredentialBroker, args ...str
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	// 让 askpass 提示携带仓库路径,从 URL 识别其所属用户/组织。
+	authArgs := append([]string{"-c", "credential.useHttpPath=true"}, args...)
+	cmd := exec.CommandContext(ctx, "git", authArgs...)
 	cmd.Dir = dir
 	cmd.Env = mergedEnv(env)
 	var out, errb bytes.Buffer
