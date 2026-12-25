@@ -259,8 +259,12 @@ export const api = {
   // tool_result 图片块:落盘文件经这个端点取(Cookie 认同,<img src> 直连)。
   agentFileUrl: (id: string, name: string) => `/api/agent/sessions/${id}/files/${encodeURIComponent(name)}`,
   // Agent 生成文件/查看的本地图片:相对路径基于会话工作区,服务端检查目录边界。
-  agentArtifactUrl: (id: string, path: string, inline = false) =>
-    `/api/agent/sessions/${encodeURIComponent(id)}/artifact?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+  agentArtifactUrl: (id: string, path: string, inline = false, line?: number) =>
+    `/api/agent/sessions/${encodeURIComponent(id)}/artifact?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${line ? `&line=${line}` : ''}`,
+  agentArtifactRead: (id: string, path: string) =>
+    requestText(`/api/agent/sessions/${encodeURIComponent(id)}/artifact?path=${encodeURIComponent(path)}&read=1`),
+  agentArtifactDownloadUrl: (id: string, path: string) =>
+    `/api/agent/sessions/${encodeURIComponent(id)}/artifact?path=${encodeURIComponent(path)}&download=1`,
   // 结束进程树;会话记录保留(历史可看、可续聊)。
   agentKill: (id: string) => request<{ ok: boolean }>('DELETE', `/api/agent/sessions/${id}`),
   // 彻底删除:进程(如在跑)、记录、消息、附件目录一起走。

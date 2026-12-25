@@ -26,6 +26,11 @@ const message = useMessage()
 
 const path = (route.query.path as string) || ''
 const name = ref((route.query.name as string) || basename(path))
+// Agent links resolve against their session workspace and may refer to its
+// attachment directory. Keep reads on that API instead of the file browser.
+const agentId = typeof route.query.agent === 'string' ? route.query.agent : ''
+const downloadUrl = agentId ? api.agentArtifactDownloadUrl(agentId, path) : api.fsDownloadUrl(path)
+const inlineUrl = agentId ? api.agentArtifactUrl(agentId, path, true) : api.fsInlineUrl(path)
 
 function basename(p: string): string {
   const trimmed = p.replace(/\/+$/, '')
@@ -35,7 +40,8 @@ function basename(p: string): string {
 const MAX_EDIT = 512 * 1024
 
 // 按扩展名一次定型:图片/压缩包/sqlite 库都是二进制,读正文只会拿到 400。
-const kind = isImagePath(path) ? 'image' : isArchivePath(path) ? 'archive' : isSqlitePath(path) ? 'sqlite' : 'text'
+const kind = agentId ? (route.query.kind === 'image' ? 'image' : 'text')
+  : isImagePath(path) ? 'image' : isArchivePath(path) ? 'archive' : isSqlitePath(path) ? 'sqlite' : 'text'
 const isMd = isMarkdownPath(path)
 const isHtml = isHtmlPath(path)
 // 搜索结果带过来的命中行号(没有则 0)。
@@ -164,7 +170,7 @@ async function load() {
       sqliteTables.value = out.tables
       if (out.tables.length) await openSqliteTable(out.tables[0].name)
     } else if (kind === 'text') {
-      content.value = await api.fsRead(path)
+      content.value = agentId ? await api.agentArtifactRead(agentId, path) : await api.fsRead(path)
       editText.value = content.value
       resetHistory()
     }
@@ -250,6 +256,7 @@ watch(() => wrapping.value, (v) => {
 const editing = ref(false)
 
 function enterEdit() {
+  if (agentId) return
   if (content.value.length > MAX_EDIT) {
     message.warning('文件过大,超过 512KB,无法编辑')
     return
@@ -262,6 +269,7 @@ function enterEdit() {
 }
 
 async function save() {
+  if (agentId) return
   try {
     await api.fsWrite(path, editText.value)
     message.success('已保存')
@@ -801,7 +809,7 @@ onMounted(load)
                (响应头带 CSP sandbox,见 internal/fs 的 sandboxedTypes)—— 新标签里的
                顶层文档框不住,只能靠响应头沙箱,所以不能像页内预览那样用 srcdoc。
                与页内预览的取舍一致:脚本放行,同源不给。 -->
-          <n-button v-if="isHtml && !editing" quaternary size="small" tag="a"
+          <n-button v-if="isHtml && !editing && !agentId" quaternary size="small" tag="a"
             :href="api.fsInlineUrl(path)" target="_blank" rel="noopener noreferrer"
             title="在浏览器新标签打开" aria-label="在浏览器新标签打开">
             <template #icon><n-icon :component="OpenOutline" /></template>
@@ -815,11 +823,11 @@ onMounted(load)
             @click="wrapping = !wrapping">
             <template #icon><n-icon :component="ReturnDownForwardOutline" /></template>
           </n-button>
-          <n-button v-if="kind !== 'text'" quaternary size="small" tag="a" :href="api.fsDownloadUrl(path)"
+          <n-button v-if="kind !== 'text' || agentId" quaternary size="small" tag="a" :href="downloadUrl"
             title="下载" aria-label="下载">
             <template #icon><n-icon :component="DownloadOutline" /></template>
           </n-button>
-          <template v-if="kind === 'text' && !editing">
+          <template v-if="kind === 'text' && !editing && !agentId">
             <n-button quaternary size="small" type="primary" title="编辑" aria-label="编辑" @click="enterEdit">
               <template #icon><n-icon :component="CreateOutline" /></template>
             </n-button>
@@ -872,12 +880,12 @@ onMounted(load)
       <div v-if="loadError" class="fv-error">
         {{ loadError }}
         <!-- 文本类被拒(如超过 5MB)时工具栏没有下载钮,这里补一条退路。 -->
-        <a v-if="kind === 'text'" class="fv-error-dl" :href="api.fsDownloadUrl(path)">下载文件</a>
+        <a v-if="kind === 'text'" class="fv-error-dl" :href="downloadUrl">下载文件</a>
       </div>
 
       <!-- 图片(F2a):走下载端点的 inline 模式,会话 Cookie 由浏览器自动带上。 -->
       <div v-else-if="kind === 'image'" class="fv-image">
-        <img :src="api.fsInlineUrl(path)" :alt="name" />
+        <img :src="inlineUrl" :alt="name" />
       </div>
 
       <!-- 压缩包(F2b):只列条目,不解压不读正文。目录可点进,层级在前端按路径前缀切。 -->

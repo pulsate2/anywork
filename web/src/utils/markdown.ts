@@ -4,7 +4,7 @@
 import MarkdownIt from 'markdown-it'
 import { highlightLang } from './highlight'
 import { api } from '@/api/client'
-import { agentLocalPath } from './agentResources'
+import { agentLocalPath, agentLocalReference } from './agentResources'
 
 function createMarkdown() {
   const md = new MarkdownIt({
@@ -44,9 +44,9 @@ for (const scheme of ['sandbox:', 'file:']) {
 }
 const agentLinkOpen = agentMd.renderer.rules.link_open
 agentMd.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-  const path = agentLocalPath(String(tokens[idx].attrGet('href') || ''))
+  const reference = agentLocalReference(String(tokens[idx].attrGet('href') || ''))
   const sessionId = typeof env?.sessionId === 'string' ? env.sessionId : ''
-  if (path && sessionId) tokens[idx].attrSet('href', api.agentArtifactUrl(sessionId, path))
+  if (reference && sessionId) tokens[idx].attrSet('href', api.agentArtifactUrl(sessionId, reference.path, false, reference.line))
   return agentLinkOpen ? agentLinkOpen(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
 }
 const agentImage = agentMd.renderer.rules.image

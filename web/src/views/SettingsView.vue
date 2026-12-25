@@ -775,8 +775,10 @@ onUnmounted(() => {
         <div class="cf-settings">
           <label>Token / 模式</label>
           <n-input v-model:value="cfToken" type="password" show-password-on="click" :placeholder="cf.tokenSet ? '已配置，留空保留当前值' : '输入 Cloudflare Tunnel Token，或填 temp 创建临时隧道'" />
-          <label>自动下载</label>
-          <n-switch v-model:value="cf.autoDownload" />
+          <label class="cf-download">
+            <span>自动下载</span>
+            <n-switch v-model:value="cf.autoDownload" aria-label="自动下载" />
+          </label>
           <label>二进制路径</label>
           <n-input v-model:value="cf.binaryPath" placeholder="留空时先找工作目录中的 ccc / cloudflared，再查 PATH" />
           <div class="hint cf-help">使用 HTTP/2。自动下载的文件保存为 ccc（Windows 为 ccc.exe）；关闭自动下载后，需提供本地文件或 PATH 中的 cloudflared。</div>
@@ -826,8 +828,13 @@ h2 { font-size: 20px; margin: 0 0 8px; }
 .hint { color: var(--lr-fg-muted); font-size: 12px; }
 .cf-settings { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 12px; max-width: 640px; }
 .cf-settings label { font-size: 12px; color: var(--lr-fg-muted); }
+.cf-download { grid-column: 1 / -1; display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 12px; }
 .cf-help { grid-column: 2; }
-@media (max-width: 520px) { .cf-settings { grid-template-columns: 1fr; gap: 8px; } .cf-help { grid-column: 1; } }
+@media (max-width: 520px) {
+  .cf-settings { grid-template-columns: 1fr; gap: 8px; }
+  .cf-download { display: flex; }
+  .cf-help { grid-column: 1; }
+}
 /* cron 校验失败:同一行位置上换成错误色,不再另起一行,免得弹窗高度跳 */
 .hint-bad { color: var(--lr-danger); }
 /* 每个任务一张卡。此前 n-list-item 自带的是 padding: 12px 0(naive 只在
