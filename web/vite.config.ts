@@ -5,6 +5,10 @@ import vue from '@vitejs/plugin-vue'
 // 构建产物输出到 cmd/server/dist,由 Go embed 打进二进制。
 export default defineConfig({
   plugins: [vue()],
+  // esbuild 0.21 的语法压缩会把 xterm 模式查询中的 `let r; r ||= {}`
+  // 编译成引用未声明变量的代码。Codex 启动时会触发查询,导致整个输出队列停住。
+  // 保留语法结构,继续压缩变量名和空白,并保持 ES2020 浏览器兼容性。
+  esbuild: { minifySyntax: false },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
