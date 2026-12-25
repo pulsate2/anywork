@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket"
 	"io/fs"
 	"log"
 	"net"
@@ -260,6 +261,8 @@ func (a *App) routes() http.Handler {
 		pr.Get("/api/cloudflare", a.handleCloudflareGet)
 		pr.Put("/api/cloudflare", a.handleCloudflarePut)
 		pr.Post("/api/cloudflare/start", a.handleCloudflareStart)
+		pr.Get("/api/cloudflare/logs", a.handleCloudflareLogs)
+		pr.Get("/api/cloudflare/logs/ws", a.handleCloudflareLogsWS)
 		pr.Post("/api/cloudflare/stop", a.handleCloudflareStop)
 
 		// 终端长连接(PTY 多窗口 + 服务端滚动缓冲)。
@@ -424,7 +427,7 @@ func (a *App) handleMe(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleCloudflareGet(w http.ResponseWriter, r *http.Request) {
 	c := a.cloudflare.Config()
-	writeJSON(w, http.StatusOK, map[string]any{"tokenSet": c.Token != "", "autoDownload": c.AutoDownload, "binaryPath": c.BinaryPath, "running": a.cloudflare.Running(), "externalService": a.cloudflare.ExternalService(), "source": func() string {
+	writeJSON(w, http.StatusOK, map[string]any{"tokenSet": c.Token != "", "autoDownload": c.AutoDownload, "binaryPath": c.BinaryPath, "running": a.cloudflare.Running(), "publicURL": a.cloudflare.PublicURL(), "externalService": a.cloudflare.ExternalService(), "source": func() string {
 		if os.Getenv("CTOKEN") != "" {
 			return "environment"
 		}
@@ -465,11 +468,48 @@ func (a *App) handleCloudflarePut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleCloudflareStart(w http.ResponseWriter, r *http.Request) {
-	if err := a.cloudflare.Start(r.Context()); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !a.cloudflare.StartAsync() {
+		http.Error(w, "Cloudflare 启动任务正在进行", http.StatusConflict)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *App) handleCloudflareLogs(w http.ResponseWriter, r *http.Request) {
+	logs, busy := a.cloudflare.Logs()
+	running := false
+	if !busy {
+		running = a.cloudflare.Running()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs, "busy": busy, "running": running})
+}
+
+func (a *App) handleCloudflareLogsWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "bye")
+	initial, updates, unsubscribe := a.cloudflare.SubscribeLogs()
+	defer unsubscribe()
+	for _, line := range initial {
+		if err := conn.Write(r.Context(), websocket.MessageText, []byte(line)); err != nil {
+			return
+		}
+	}
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case line, ok := <-updates:
+			if !ok {
+				return
+			}
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte(line)); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (a *App) handleCloudflareStop(w http.ResponseWriter, r *http.Request) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -31,11 +32,71 @@ type Manager struct {
 	externalService bool
 	serviceRunning  bool
 	mu              sync.Mutex
+	opMu            sync.Mutex
+	taskMu          sync.Mutex
+	taskBusy        bool
+	logs            []string
+	logSubs         map[chan string]struct{}
+	publicURL       string
+}
+
+var tryCloudflareURL = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
+
+type progressReader struct {
+	r     io.Reader
+	total int64
+	n     int64
+	next  int
+	logf  func(string)
+}
+
+type tunnelLogWriter struct {
+	m     *Manager
+	token string
+}
+
+func (w tunnelLogWriter) Write(p []byte) (int, error) {
+	line := strings.TrimSpace(string(p))
+	if w.token != "" {
+		line = strings.ReplaceAll(line, w.token, "***")
+	}
+	if line != "" {
+		if url := tryCloudflareURL.FindString(line); url != "" {
+			if w.m.setPublicURL(url) {
+				fmt.Printf("Cloudflare 临时隧道地址: %s\n", url)
+			}
+		}
+		w.m.addLog(line)
+	}
+	return len(p), nil
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.n += int64(n)
+	if p.total > 0 && p.logf != nil {
+		pct := int(p.n * 100 / p.total)
+		if pct >= p.next {
+			p.logf(fmt.Sprintf("下载进度：%d%%（%.1f / %.1f MiB）", pct, float64(p.n)/(1024*1024), float64(p.total)/(1024*1024)))
+			p.next = (pct/10 + 1) * 10
+		}
+	} else if p.logf != nil && p.n/(1024*1024) > (p.n-int64(n))/(1024*1024) {
+		p.logf(fmt.Sprintf("已下载 %.1f MiB", float64(p.n)/(1024*1024)))
+	}
+	return n, err
 }
 
 func New(cfg Config, port int, dataDir string) *Manager {
-	return &Manager{cfg: cfg, port: port, dataDir: dataDir}
+	return &Manager{cfg: cfg, port: port, dataDir: dataDir, logSubs: make(map[chan string]struct{})}
 }
+func (m *Manager) setPublicURL(url string) bool {
+	m.mu.Lock()
+	changed := m.publicURL != url
+	m.publicURL = url
+	m.mu.Unlock()
+	return changed
+}
+func (m *Manager) PublicURL() string { m.mu.Lock(); defer m.mu.Unlock(); return m.publicURL }
 func (m *Manager) Config() Config {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -46,6 +107,8 @@ func (m *Manager) Config() Config {
 	return c
 }
 func (m *Manager) SetConfig(c Config) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.mu.Lock()
 	m.cfg = c
 	m.externalService = false
@@ -59,6 +122,8 @@ func (m *Manager) Running() bool {
 }
 func (m *Manager) ExternalService() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.externalService }
 func (m *Manager) Stop() {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cmd != nil && m.cmd.Process != nil {
@@ -67,20 +132,94 @@ func (m *Manager) Stop() {
 	}
 }
 func (m *Manager) Start(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if strings.TrimSpace(m.cfg.Token) == "" {
-		return nil
+	return m.start(ctx, m.addLog)
+}
+
+// StartAsync starts the potentially slow download and tunnel startup in the background.
+func (m *Manager) StartAsync() bool {
+	m.taskMu.Lock()
+	if m.taskBusy {
+		m.taskMu.Unlock()
+		return false
 	}
+	m.taskBusy = true
+	m.taskMu.Unlock()
+	m.setPublicURL("")
+	m.addLog("正在准备启动 Cloudflare Tunnel…")
+	go func() {
+		err := m.start(context.Background(), m.addLog)
+		if err != nil {
+			m.addLog("启动失败：" + err.Error())
+		} else if m.Running() {
+			m.addLog("隧道进程已启动")
+		} else {
+			m.addLog("启动结束，但未检测到运行中的隧道")
+		}
+		m.taskMu.Lock()
+		m.taskBusy = false
+		m.taskMu.Unlock()
+	}()
+	return true
+}
+
+func (m *Manager) Logs() ([]string, bool) {
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
+	return append([]string{}, m.logs...), m.taskBusy
+}
+
+func (m *Manager) addLog(line string) {
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
+	m.logs = append(m.logs, line)
+	if len(m.logs) > 500 {
+		m.logs = append([]string(nil), m.logs[len(m.logs)-500:]...)
+	}
+	for ch := range m.logSubs {
+		select {
+		case ch <- line:
+		default:
+		}
+	}
+}
+
+func (m *Manager) SubscribeLogs() ([]string, <-chan string, func()) {
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
+	ch := make(chan string, 32)
+	m.logSubs[ch] = struct{}{}
+	initial := append([]string{}, m.logs...)
+	return initial, ch, func() { m.taskMu.Lock(); delete(m.logSubs, ch); close(ch); m.taskMu.Unlock() }
+}
+
+func (m *Manager) start(ctx context.Context, logf func(string)) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	log := func(s string) {
+		if logf != nil {
+			logf(s)
+		}
+	}
+	if strings.TrimSpace(m.cfg.Token) == "" {
+		return fmt.Errorf("请先配置 Cloudflare Tunnel Token（临时隧道可填写 temp）")
+	}
+	if strings.EqualFold(strings.TrimSpace(m.cfg.Token), "temp") {
+		m.setPublicURL("")
+	}
+	log("检查系统 Cloudflare 服务…")
 	if m.hasSystemService() {
+		m.mu.Lock()
 		m.externalService = true
 		m.serviceRunning = m.systemServiceRunning()
+		log(fmt.Sprintf("检测到系统服务，运行状态：%t", m.serviceRunning))
+		m.mu.Unlock()
 		return nil
 	}
-	if m.cmd != nil && m.cmd.Process != nil {
+	if m.Running() {
 		return nil
 	}
-	bin, err := m.findBinary()
+	log("查找 cloudflared/ccc 可执行文件…")
+	bin, err := m.findBinary(log)
 	if err != nil {
 		return err
 	}
@@ -94,14 +233,31 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 	cmd := exec.Command(bin, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	// Keep cloudflared runtime output in the settings log instead of the console.
+	if logf != nil {
+		writer := tunnelLogWriter{m: m, token: m.cfg.Token}
+		cmd.Stdout = writer
+		cmd.Stderr = writer
+	} else {
+		cmd.Stdout = io.Discard
+		cmd.Stderr = io.Discard
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	m.mu.Lock()
 	m.cmd = cmd
+	m.mu.Unlock()
+	log("已启动隧道进程")
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
+		if logf != nil {
+			if err != nil {
+				logf("隧道进程已退出：" + err.Error())
+			} else {
+				logf("隧道进程已退出")
+			}
+		}
 		m.mu.Lock()
 		if m.cmd == cmd {
 			m.cmd = nil
@@ -123,7 +279,7 @@ func (m *Manager) systemServiceRunning() bool {
 	}
 	return false
 }
-func (m *Manager) findBinary() (string, error) {
+func (m *Manager) findBinary(logf func(string)) (string, error) {
 	candidates := []string{}
 	if m.cfg.BinaryPath != "" {
 		candidates = append(candidates, m.cfg.BinaryPath)
@@ -144,13 +300,16 @@ func (m *Manager) findBinary() (string, error) {
 	}
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			if logf != nil {
+				logf("使用本地二进制：" + p)
+			}
 			return p, nil
 		}
 	}
 	if !m.cfg.AutoDownload {
 		return "", fmt.Errorf("未找到 cloudflared/ccc 二进制，且已禁用自动下载")
 	}
-	return m.download()
+	return m.download(logf)
 }
 func (m *Manager) hasSystemService() bool {
 	var cmd *exec.Cmd
@@ -163,7 +322,7 @@ func (m *Manager) hasSystemService() bool {
 	}
 	return cmd.Run() == nil
 }
-func (m *Manager) download() (string, error) {
+func (m *Manager) download(logf func(string)) (string, error) {
 	if m.dataDir == "" {
 		return "", fmt.Errorf("数据目录不可用")
 	}
@@ -185,6 +344,9 @@ func (m *Manager) download() (string, error) {
 	if asset == "" {
 		return "", fmt.Errorf("没有适用于 %s/%s 的 cloudflared 文件", runtime.GOOS, runtime.GOARCH)
 	}
+	if logf != nil {
+		logf("开始下载：" + asset)
+	}
 	r, err := http.Get(asset)
 	if err != nil || r.StatusCode/100 != 2 {
 		if r != nil {
@@ -205,19 +367,27 @@ func (m *Manager) download() (string, error) {
 		r.Body.Close()
 		return "", fmt.Errorf("下载失败: HTTP %s", r.Status)
 	}
+	if logf != nil {
+		logf(fmt.Sprintf("下载连接已建立（%s）", r.Status))
+	}
 	defer r.Body.Close()
 	tmp := out + ".download"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
 	if err != nil {
 		return "", err
 	}
-	_, cpErr := io.Copy(f, r.Body)
+	var cpErr error
+	pr := &progressReader{r: r.Body, total: r.ContentLength, logf: logf}
+	_, cpErr = io.Copy(f, pr)
 	closeErr := f.Close()
 	if cpErr != nil {
 		return "", cpErr
 	}
 	if closeErr != nil {
 		return "", closeErr
+	}
+	if logf != nil {
+		logf("下载完成，正在安装二进制…")
 	}
 	if strings.HasSuffix(asset, ".zip") {
 		if err := extractZip(tmp, out); err != nil {

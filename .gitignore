@@ -34,3 +34,4 @@ cmd/server/dist/*
 *.swp
 .DS_Store
 Thumbs.db
+/.winc/

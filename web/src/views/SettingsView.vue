@@ -13,10 +13,44 @@ const message = useMessage()
 const dialog = useDialog()
 const store = useWorkspaceStore()
 const tab = ref('backup')
-const cf = ref({ tokenSet: false, autoDownload: true, binaryPath: '', running: false, externalService: false, source: 'settings' })
+const cf = ref({ tokenSet: false, autoDownload: true, binaryPath: '', running: false, publicURL: '', externalService: false, source: 'settings' })
 const cfToken = ref('')
 const cfBusy = ref(false)
+const cfLogs = ref<string[]>([])
+const cfStarting = ref(false)
+let cfLogSocket: WebSocket | undefined
 async function loadCloudflare() { try { cf.value = await api.cloudflareConfig() } catch (e: any) { message.error(e?.message || '读取隧道设置失败') } }
+async function loadCloudflareLogs() {
+  try {
+    const state = await api.cloudflareLogs()
+    const finished = cfStarting.value && !state.busy
+    cfLogs.value = state.logs
+    cfStarting.value = state.busy
+    cf.value.running = state.running
+    if (finished) await loadCloudflare()
+  } catch { /* 轮询失败时保留已显示日志 */ }
+}
+function closeCloudflareLogs() { cfLogSocket?.close(); cfLogSocket = undefined }
+async function copyCloudflareURL() {
+  try { await window.navigator.clipboard.writeText(cf.value.publicURL); message.success('地址已复制') }
+  catch { message.error('复制失败，请手动复制地址') }
+}
+function openCloudflareLogs() {
+  if (cfLogSocket || tab.value !== 'cloudflare') return
+  closeCloudflareLogs()
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  cfLogSocket = new WebSocket(`${proto}//${location.host}/api/cloudflare/logs/ws`)
+  cfLogSocket.onmessage = (event) => {
+    const line = String(event.data)
+    cfLogs.value.push(line)
+    if (cfLogs.value.length > 500) cfLogs.value.splice(0, cfLogs.value.length - 500)
+    if (line.startsWith('启动失败：') || line === '隧道进程已启动' || line === '启动结束，但未检测到运行中的隧道' || line.startsWith('检测到系统服务，运行状态：')) {
+      cfStarting.value = false
+      loadCloudflare()
+    }
+  }
+  cfLogSocket.onclose = () => { cfLogSocket = undefined }
+}
 async function saveCloudflare() {
   cfBusy.value = true
   try { await api.cloudflareSave({ token: cfToken.value || '***', autoDownload: cf.value.autoDownload, binaryPath: cf.value.binaryPath }); cfToken.value = ''; await loadCloudflare(); message.success('Cloudflare 设置已保存') }
@@ -30,7 +64,10 @@ async function clearCloudflareToken() {
 async function toggleCloudflare() {
   const starting = !cf.value.running
   cfBusy.value = true
-  try { if (!starting) await api.cloudflareStop(); else await api.cloudflareStart(); await loadCloudflare(); message.success(starting ? (cf.value.externalService ? '检测到系统 Cloudflare 服务' : '隧道已启动') : '隧道已停止') }
+  try {
+    if (!starting) { await api.cloudflareStop(); await loadCloudflare(); message.success('隧道已停止') }
+    else { await api.cloudflareStart(); cfStarting.value = true; await loadCloudflareLogs() }
+  }
   catch (e: any) { message.error(e?.message || '操作失败'); await loadCloudflare() } finally { cfBusy.value = false }
 }
 const sys = ref<SysInfo | null>(null)
@@ -117,7 +154,7 @@ function onVisibility() {
   else restartSys()
 }
 
-watch(tab, () => restartSys())
+watch(tab, (next) => { restartSys(); if (next === 'cloudflare') openCloudflareLogs(); else closeCloudflareLogs() })
 watch(sysAuto, v => { localStorage.setItem(SYS_KEY + 'auto', v ? '1' : '0'); scheduleSys() })
 watch(sysInterval, v => { localStorage.setItem(SYS_KEY + 'interval', String(v)); scheduleSys() })
 // 排序和条数由服务端算,改了就立刻重取一次,不用等下一个周期。
@@ -542,6 +579,10 @@ function fmtTime(t?: string): string {
 onMounted(() => {
   load()
   loadCloudflare()
+  if (tab.value === 'cloudflare') {
+    loadCloudflareLogs()
+    openCloudflareLogs()
+  }
   // 目录树和来源提示都以 root 为界。直接刷新在设置页时 store 还是空的(root 由首页
   // 那次 load 填),这里补一次,免得树根显示成 "/"。已加载过就不再要一遍。
   if (!store.loaded) store.load().catch(() => {})
@@ -550,6 +591,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopSys()
+  closeCloudflareLogs()
   restoreTimers.forEach(t => clearTimeout(t))
   document.removeEventListener('visibilitychange', onVisibility)
 })
@@ -766,24 +808,59 @@ onUnmounted(() => {
       </n-tab-pane>
 
       <n-tab-pane name="cloudflare" tab="Cloudflare">
-        <div class="set-row">
-          <n-tag :type="cf.running ? 'success' : 'default'">{{ cf.running ? '隧道运行中' : '隧道未运行' }}</n-tag>
-          <n-button v-if="!cf.externalService" size="small" type="primary" :loading="cfBusy" @click="toggleCloudflare">{{ cf.running ? '停止隧道' : '启动隧道' }}</n-button>
-          <span v-else class="hint">由系统服务管理</span>
-          <span class="hint">由 {{ cf.source === 'environment' ? 'CTOKEN 环境变量' : '页面设置' }} 控制</span>
-        </div>
-        <div class="cf-settings">
-          <label>Token / 模式</label>
-          <n-input v-model:value="cfToken" type="password" show-password-on="click" :placeholder="cf.tokenSet ? '已配置，留空保留当前值' : '输入 Cloudflare Tunnel Token，或填 temp 创建临时隧道'" />
-          <label class="cf-download">
-            <span>自动下载</span>
-            <n-switch v-model:value="cf.autoDownload" aria-label="自动下载" />
-          </label>
-          <label>二进制路径</label>
-          <n-input v-model:value="cf.binaryPath" placeholder="留空时先找工作目录中的 ccc / cloudflared，再查 PATH" />
-          <div class="hint cf-help">使用 HTTP/2。自动下载的文件保存为 ccc（Windows 为 ccc.exe）；关闭自动下载后，需提供本地文件或 PATH 中的 cloudflared。</div>
-          <n-button size="small" type="primary" :loading="cfBusy" @click="saveCloudflare">保存设置</n-button>
-          <n-button v-if="cf.tokenSet && cf.source !== 'environment'" size="small" :loading="cfBusy" @click="clearCloudflareToken">清除 Token</n-button>
+        <div class="cf-page">
+          <section class="cf-panel cf-overview">
+            <div class="cf-overview-main">
+              <div class="cf-status-line">
+                <span class="cf-status-dot" :class="{ running: cf.running }" aria-hidden="true"></span>
+                <div>
+                  <div class="cf-panel-title">{{ cf.running ? '隧道运行中' : cfStarting ? '正在启动隧道' : '隧道未运行' }}</div>
+                  <div class="hint">{{ cf.externalService ? '由系统服务管理' : `配置来源：${cf.source === 'environment' ? 'CTOKEN 环境变量' : '页面设置'}` }}</div>
+                </div>
+              </div>
+              <n-button v-if="!cf.externalService" size="small" :type="cf.running ? 'default' : 'primary'" :loading="cfBusy || cfStarting" :disabled="cfStarting" @click="toggleCloudflare">{{ cfStarting ? '正在启动' : cf.running ? '停止隧道' : '启动隧道' }}</n-button>
+            </div>
+            <div v-if="cf.publicURL" class="cf-public-url">
+              <div class="cf-url-label">临时隧道地址</div>
+              <a :href="cf.publicURL" target="_blank" rel="noopener noreferrer">{{ cf.publicURL }}</a>
+              <n-button size="small" @click="copyCloudflareURL">复制地址</n-button>
+            </div>
+          </section>
+
+          <section class="cf-panel cf-config-panel">
+            <div class="cf-section-head">
+              <h3>连接配置</h3>
+              <span class="hint">使用 HTTP/2</span>
+            </div>
+            <div class="cf-settings">
+              <label for="cf-token">Token / 模式</label>
+              <n-input id="cf-token" v-model:value="cfToken" type="password" show-password-on="click" :placeholder="cf.tokenSet ? '已配置，留空保留当前值' : '输入 Tunnel Token，或填 temp 创建临时隧道'" />
+              <label for="cf-binary">二进制路径</label>
+              <n-input id="cf-binary" v-model:value="cf.binaryPath" placeholder="留空时查找 ccc、cloudflared 或 PATH" />
+              <div class="cf-download-row">
+                <div>
+                  <label for="cf-autodownload">自动下载 cloudflared</label>
+                  <div class="hint">自动下载的文件保存为 ccc（Windows 为 ccc.exe）</div>
+                </div>
+                <n-switch id="cf-autodownload" v-model:value="cf.autoDownload" aria-label="自动下载 cloudflared" />
+              </div>
+            </div>
+            <div class="cf-actions">
+              <n-button size="small" type="primary" :loading="cfBusy" @click="saveCloudflare">保存设置</n-button>
+              <n-button v-if="cf.tokenSet && cf.source !== 'environment'" size="small" :loading="cfBusy" @click="clearCloudflareToken">清除 Token</n-button>
+            </div>
+          </section>
+
+          <section class="cf-panel cf-log-wrap">
+            <div class="cf-log-head">
+              <div>
+                <h3>启动日志</h3>
+                <div class="hint">日志保留在服务端，刷新页面后仍可查看</div>
+              </div>
+              <span v-if="cfStarting" class="cf-log-state">启动中</span>
+            </div>
+            <pre class="cf-log" aria-live="polite">{{ cfLogs.length ? [...cfLogs].reverse().join('\n') : '暂无启动日志' }}</pre>
+          </section>
         </div>
       </n-tab-pane>
     </n-tabs>
@@ -826,14 +903,34 @@ onUnmounted(() => {
 h2 { font-size: 20px; margin: 0 0 8px; }
 .set-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .hint { color: var(--lr-fg-muted); font-size: 12px; }
-.cf-settings { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 12px; max-width: 640px; }
-.cf-settings label { font-size: 12px; color: var(--lr-fg-muted); }
-.cf-download { grid-column: 1 / -1; display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 12px; }
-.cf-help { grid-column: 2; }
+.cf-page { display: grid; gap: 16px; width: min(100%, 880px); }
+.cf-panel { min-width: 0; padding: 20px; border: 1px solid var(--lr-border); border-radius: 10px; background: var(--lr-bg-elevated); }
+.cf-overview-main { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.cf-status-line { display: flex; align-items: center; gap: 12px; }
+.cf-status-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--lr-fg-muted); }
+.cf-status-dot.running { background: var(--lr-success, #25815b); }
+.cf-panel-title { font-size: 16px; line-height: 22px; font-weight: 500; }
+.cf-public-url { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--lr-border); }
+.cf-url-label { grid-column: 1 / -1; color: var(--lr-fg-muted); font-size: 12px; }
+.cf-public-url a { min-width: 0; color: var(--lr-primary); font: 13px/20px ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+.cf-section-head, .cf-log-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.cf-section-head h3, .cf-log-head h3 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 500; }
+.cf-settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 16px; }
+.cf-settings > label, .cf-download-row label { color: var(--lr-fg-muted); font-size: 13px; }
+.cf-download-row { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; border-top: 1px solid var(--lr-border); }
+.cf-download-row .hint { margin-top: 4px; }
+.cf-actions { display: flex; gap: 8px; margin-top: 20px; }
+.cf-log-head { margin-bottom: 12px; }
+.cf-log-state { padding: 4px 8px; border-radius: 6px; color: var(--lr-primary); background: color-mix(in srgb, var(--lr-primary) 10%, transparent); font-size: 12px; }
+.cf-log { box-sizing: border-box; max-height: 280px; overflow: auto; margin: 0; padding: 12px; border: 1px solid var(--lr-border); border-radius: 8px; background: var(--lr-bg); color: var(--lr-fg); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 520px) {
-  .cf-settings { grid-template-columns: 1fr; gap: 8px; }
-  .cf-download { display: flex; }
-  .cf-help { grid-column: 1; }
+  .cf-panel { padding: 16px; }
+  .cf-overview-main { align-items: flex-start; }
+  .cf-public-url { grid-template-columns: minmax(0, 1fr); }
+  .cf-public-url .n-button { justify-self: start; }
+  .cf-settings { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .cf-settings > label:not(:first-child) { margin-top: 8px; }
+  .cf-download-row { grid-column: 1; }
 }
 /* cron 校验失败:同一行位置上换成错误色,不再另起一行,免得弹窗高度跳 */
 .hint-bad { color: var(--lr-danger); }
