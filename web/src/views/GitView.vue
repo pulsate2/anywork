@@ -8,9 +8,9 @@ import {
   useMessage, useDialog,
 } from 'naive-ui'
 import {
-  GitCompareOutline, GitCommitOutline, GitBranchOutline, CloudUploadOutline, CloudDownloadOutline,
-  TrashOutline, CheckmarkOutline, ChevronDownOutline, ChevronForwardOutline,
-  ArrowUndoOutline, SyncOutline, GitNetworkOutline, SaveOutline,
+  GitCommitOutline, GitBranchOutline, CloudUploadOutline, CloudDownloadOutline,
+  TrashOutline, CheckmarkOutline, ChevronForwardOutline,
+  SyncOutline, GitNetworkOutline, SaveOutline,
 } from '@vicons/ionicons5'
 import {
   api, ApiError, GIT_NO_IDENTITY, GIT_ALREADY_REPO, type GitStatus, type GitEntry, type GitCommit, type GitRepo,
@@ -21,6 +21,7 @@ import { getGitCredential, saveGitCredential, removeGitCredential, type SavedGit
 import { useWorkspaceStore } from '@/stores/workspace'
 import { parseDiff, type DiffBlock } from '@/utils/diff'
 import GitHistoryPanel from '@/components/GitHistoryPanel.vue'
+import GitChangesTree from '@/components/GitChangesTree.vue'
 import { GIT_LOG_PAGE, type GitHistoryState } from '@/utils/gitHistory'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -44,11 +45,6 @@ const diffFiles = ref<DiffBlock[]>([])
 // 改动 / 提交历史。受控是为了从二级页返回时能连同弹窗一起切回原来那一栏。
 const activeTab = ref('changes')
 
-// 未跟踪文件没有 diff(git diff 不看它们),点开直接进二级页并默认切到"文件"视图。
-function openUntracked(e: GitEntry) {
-  goFile('untracked', e.path)
-}
-
 // git 输出是多行命令日志,naive dialog 的字符串内容会渲染成 <p> 折掉换行,
 // 所以包一层 <pre> 走 render 函数。dialog 渲染在 body 上,样式放非 scoped 块。
 function showOutDialog(title: string, out: string) {
@@ -57,9 +53,32 @@ function showOutDialog(title: string, out: string) {
 
 const commitMsg = ref('')
 const commitModal = ref(false)
-// 提交时是否先 git add -A 暂存全部改动(含未跟踪)。默认开,省去先到改动页
-// "全部暂存"再回来提交的一步;勾选与否直接决定提交用 addAll。
+// 开启时 add -A；关闭时只 add 文件树中勾选的文件，再提交暂存区。
 const commitStageAll = ref(true)
+const committing = ref(false)
+const selectedChanges = ref<Record<string, GitEntry[]>>({})
+function updateSelection(scope: string, entries: GitEntry[]) {
+  selectedChanges.value[scope] = entries
+}
+const selectedToStage = computed(() => {
+  if (!status.value) return []
+  const scopes = [
+    ['worktree', status.value.unstaged], ['untracked', status.value.untracked],
+    ['conflicted', status.value.conflicted],
+  ] as const
+  return [...new Set(scopes.flatMap(([scope, entries]) => {
+    const paths = new Set((selectedChanges.value[scope] || []).map(e => e.path))
+    return entries.filter(e => paths.has(e.path)).map(e => e.path)
+  }))]
+})
+const commitFileCount = computed(() => {
+  const st = status.value
+  if (!st) return 0
+  const paths = commitStageAll.value
+    ? [...st.staged, ...st.unstaged, ...st.untracked, ...st.conflicted].map(e => e.path)
+    : [...st.staged.map(e => e.path), ...selectedToStage.value]
+  return new Set(paths).size
+})
 
 const showBranch = ref(false)
 const branches = ref<GitBranchList | null>(null)
@@ -427,14 +446,10 @@ function restorePaths(e: GitEntry): string[] {
   return e.orig ? [e.orig, e.path] : [e.path]
 }
 
-function restoreEntry(e: GitEntry, mode: RestoreMode) {
-  restoreFiles([e], mode, e.path)
-}
-
 // 整组撤回:和单文件走同一条两道确认,只是描述换成"这一组多少个文件"。
 function restoreGroup(entries: GitEntry[], mode: RestoreMode, label: string) {
   if (!entries.length) return
-  restoreFiles(entries, mode, `${label}的 ${entries.length} 个文件`)
+  restoreFiles(entries, mode, entries.length === 1 ? entries[0]!.path : `${label}的 ${entries.length} 个文件`)
 }
 
 function restoreFiles(entries: GitEntry[], mode: RestoreMode, label: string) {
@@ -518,16 +533,6 @@ const diffTitle = computed(() => {
   return diffScope.value === 'staged' ? '已暂存改动' : '工作区改动'
 })
 
-// numstatOf 改动行右侧的 +N -N。后端给的口径:暂存行是 HEAD→索引的量,工作区行是
-// 索引→工作区的量,正好对得上各自的"查看"弹窗。二进制(-1)和未跟踪(0)不算数,不显示;
-// 纯改名/清空暂存的全 0 也不显示 —— 一个孤零零的 +0 没有信息量。
-function numstatOf(e: GitEntry): string {
-  const a = e.add ?? 0
-  const d = e.del ?? 0
-  if (a <= 0 && d <= 0) return ''
-  return `${a > 0 ? `+${a} ` : ''}${d > 0 ? `-${d}` : ''}`
-}
-
 // 跳二级页看某个文件的差异/全文。scope: worktree|staged|commit|untracked。
 // 路由没有 keep-alive,返回时本页会整体重建,弹窗状态会丢。所以离开前把"当前开着哪个列表"
 // 写回 /git 这条历史记录的 query,返回时恢复文件列表或历史面板。
@@ -576,9 +581,16 @@ async function viewDiff(scope: string) {
 }
 
 async function doCommit() {
-  if (!commitMsg.value.trim()) return
+  if (!commitMsg.value.trim() || committing.value) return
+  const path = repoPath.value
+  const text = commitMsg.value
+  const addAll = commitStageAll.value
+  const files = selectedToStage.value
+  committing.value = true
   try {
-    await api.gitCommit(repoPath.value, commitMsg.value, commitStageAll.value)
+    // StageAdd 的空列表代表 add .，因此没有选择时必须跳过。
+    if (!addAll && files.length) await api.gitStage(path, files)
+    await api.gitCommit(path, text, addAll)
     commitMsg.value = ''
     commitModal.value = false
     message.success('已提交')
@@ -590,6 +602,8 @@ async function doCommit() {
       return
     }
     message.error(e?.message || '提交失败')
+  } finally {
+    committing.value = false
   }
 }
 
@@ -848,6 +862,7 @@ onUnmounted(() => { repoRequest++; askClient.close() })
 // 跟随工作区切换。
 watch(() => store.currentPath, (p) => {
   repoPath.value = p
+  selectedChanges.value = {}
   // 身份是跟着仓库走的,换了仓库先清掉,别把上一个仓库的署名显示在这一个上。
   commitIdent.value = null
   historyInitialState.value = undefined
@@ -864,10 +879,6 @@ watch(() => store.currentPath, (p) => {
         <div class="git-ws">{{ store.current?.name || '根目录' }}</div>
       </div>
       <div class="git-toolbar">
-        <n-button quaternary size="small" :disabled="!repo?.repo" title="查看改动" aria-label="查看改动"
-          @click="viewDiff('worktree')">
-          <template #icon><n-icon :component="GitCompareOutline" /></template>
-        </n-button>
         <n-button quaternary size="small" :disabled="!repo?.repo" title="提交" aria-label="提交"
           @click="openCommit">
           <template #icon><n-icon :component="GitCommitOutline" /></template>
@@ -932,90 +943,27 @@ watch(() => store.currentPath, (p) => {
           <n-tab-pane name="changes" tab="改动">
             <n-empty v-if="status?.clean" description="没有改动" style="padding: 24px" />
             <template v-else>
-              <div v-if="status && status.conflicted.length" class="git-group">
-                <div class="git-group-head">
-                  <span>冲突 ({{ status.conflicted.length }})</span>
-                  <div class="spacer"></div>
-                  <n-button size="tiny" quaternary type="error"
-                    @click="restoreGroup(status.conflicted, 'all', '冲突')">全部撤回</n-button>
-                </div>
-                <div v-for="e in status.conflicted" :key="e.path" class="git-file">
-                  <span class="git-xy danger">{{ e.x }}{{ e.y }}</span>
-                  <span class="git-path" :title="e.path">{{ e.path }}</span>
-                  <span v-if="numstatOf(e)" class="git-nums" :title="numstatOf(e)"><span v-if="e.add" class="na">+{{ e.add }}</span> <span v-if="e.del" class="nd">-{{ e.del }}</span></span>
-                  <n-button class="git-btn" size="tiny" quaternary title="撤回改动(回到 HEAD)"
-                    aria-label="撤回改动" @click="restoreEntry(e, 'all')">
-                    <n-icon :component="ArrowUndoOutline" />
-                  </n-button>
-                </div>
-              </div>
-              <div v-if="status && status.staged.length" class="git-group">
-                <div class="git-group-head">
-                  <span>已暂存 ({{ status.staged.length }})</span>
-                  <div class="spacer"></div>
-                  <n-button size="tiny" quaternary @click="viewDiff('staged')">查看</n-button>
-                  <n-button size="tiny" quaternary @click="stageFiles(status.staged, true)">全部取消</n-button>
-                  <n-button size="tiny" quaternary type="error"
-                    @click="restoreGroup(status.staged, 'all', '已暂存')">全部撤回</n-button>
-                </div>
-                <div v-for="e in status.staged" :key="e.path" class="git-file">
-                  <span class="git-xy add">{{ e.x }}{{ e.y }}</span>
-                  <span class="git-path" :title="e.path" @click="goFile('staged', e.path)">{{ e.path }}</span>
-                  <span v-if="numstatOf(e)" class="git-nums" :title="numstatOf(e)"><span v-if="e.add" class="na">+{{ e.add }}</span> <span v-if="e.del" class="nd">-{{ e.del }}</span></span>
-                  <n-button class="git-btn" size="tiny" quaternary title="撤回改动(回到 HEAD)"
-                    aria-label="撤回改动" @click="restoreEntry(e, 'all')">
-                    <n-icon :component="ArrowUndoOutline" />
-                  </n-button>
-                  <n-button class="git-btn" size="tiny" quaternary title="取消暂存" aria-label="取消暂存"
-                    @click="stageFiles([e], true)">
-                    <n-icon :component="TrashOutline" />
-                  </n-button>
-                </div>
-              </div>
-              <div v-if="status && status.unstaged.length" class="git-group">
-                <div class="git-group-head">
-                  <span>未暂存 ({{ status.unstaged.length }})</span>
-                  <div class="spacer"></div>
-                  <n-button size="tiny" quaternary @click="viewDiff('worktree')">查看</n-button>
-                  <n-button size="tiny" quaternary @click="stageFiles(status.unstaged)">全部暂存</n-button>
-                  <n-button size="tiny" quaternary type="error"
-                    @click="restoreGroup(status.unstaged, 'worktree', '未暂存')">全部撤回</n-button>
-                </div>
-                <div v-for="e in status.unstaged" :key="e.path" class="git-file">
-                  <span class="git-xy">{{ e.x }}{{ e.y }}</span>
-                  <span class="git-path" :title="e.path" @click="goFile('worktree', e.path)">{{ e.path }}</span>
-                  <span v-if="numstatOf(e)" class="git-nums" :title="numstatOf(e)"><span v-if="e.add" class="na">+{{ e.add }}</span> <span v-if="e.del" class="nd">-{{ e.del }}</span></span>
-                  <n-button class="git-btn" size="tiny" quaternary title="撤回改动" aria-label="撤回改动"
-                    @click="restoreEntry(e, 'worktree')">
-                    <n-icon :component="ArrowUndoOutline" />
-                  </n-button>
-                  <n-button class="git-btn" size="tiny" quaternary title="暂存" aria-label="暂存"
-                    @click="stageFiles([e])">
-                    <n-icon :component="CheckmarkOutline" />
-                  </n-button>
-                </div>
-              </div>
-              <div v-if="status && status.untracked.length" class="git-group">
-                <div class="git-group-head">
-                  <span>未跟踪 ({{ status.untracked.length }})</span>
-                  <div class="spacer"></div>
-                  <n-button size="tiny" quaternary @click="stageFiles(status.untracked)">全部暂存</n-button>
-                  <n-button size="tiny" quaternary type="error"
-                    @click="restoreGroup(status.untracked, 'untracked', '未跟踪')">全部删除</n-button>
-                </div>
-                <div v-for="e in status.untracked" :key="e.path" class="git-file">
-                  <span class="git-xy">??</span>
-                  <span class="git-path" :title="e.path" @click="openUntracked(e)">{{ e.path }}</span>
-                  <n-button class="git-btn" size="tiny" quaternary title="删除文件" aria-label="删除文件"
-                    @click="restoreEntry(e, 'untracked')">
-                    <n-icon :component="ArrowUndoOutline" />
-                  </n-button>
-                  <n-button class="git-btn" size="tiny" quaternary title="暂存" aria-label="暂存"
-                    @click="stageFiles([e])">
-                    <n-icon :component="CheckmarkOutline" />
-                  </n-button>
-                </div>
-              </div>
+              <template v-if="status">
+                <GitChangesTree v-if="status.conflicted.length" :key="repoPath + ':conflicted'"
+                  label="冲突" scope="conflicted" :entries="status.conflicted"
+                  @selection-change="updateSelection('conflicted', $event)"
+                  @open="goFile('worktree', $event.path)"
+                  @restore="restoreGroup($event, 'all', '所选冲突')" />
+                <GitChangesTree v-if="status.staged.length" :key="repoPath + ':staged'"
+                  label="已暂存的更改" scope="staged" :entries="status.staged"
+                  @open="goFile('staged', $event.path)" @view="viewDiff('staged')"
+                  @stage="stageFiles" @restore="restoreGroup($event, 'all', '所选已暂存更改')" />
+                <GitChangesTree v-if="status.unstaged.length" :key="repoPath + ':worktree'"
+                  label="更改" scope="worktree" :entries="status.unstaged"
+                  @selection-change="updateSelection('worktree', $event)"
+                  @open="goFile('worktree', $event.path)" @view="viewDiff('worktree')"
+                  @stage="stageFiles" @restore="restoreGroup($event, 'worktree', '所选更改')" />
+                <GitChangesTree v-if="status.untracked.length" :key="repoPath + ':untracked'"
+                  label="未跟踪的文件" scope="untracked" :entries="status.untracked"
+                  @selection-change="updateSelection('untracked', $event)"
+                  @open="goFile('untracked', $event.path)"
+                  @stage="stageFiles" @restore="restoreGroup($event, 'untracked', '所选未跟踪文件')" />
+              </template>
 
             </template>
           </n-tab-pane>
@@ -1055,8 +1003,7 @@ watch(() => store.currentPath, (p) => {
         <n-checkbox v-model:checked="commitStageAll">提交前暂存所有修改(含未跟踪文件)</n-checkbox>
       </div>
       <div class="git-hint">
-        当前共有 {{ status ? status.unstaged.length + status.untracked.length : 0 }} 个未暂存/未跟踪文件
-        会一并提交{{ commitStageAll ? '。取消勾选则只提交已暂存的改动。' : '。' }}
+        本次将提交{{ commitFileCount }}个文件
       </div>
       <!-- 署名先摆出来:提交进历史之后就改不动了,填错一次总比事后重写历史好。
            身份不全时这里就是提前预警,不用等点了提交才被 428 挡回来。 -->
@@ -1075,8 +1022,8 @@ watch(() => store.currentPath, (p) => {
       </div>
       <template #footer>
         <div class="modal-footer">
-          <n-button @click="commitModal = false">取消</n-button>
-          <n-button type="primary" :disabled="!commitMsg.trim()" @click="doCommit">提交</n-button>
+          <n-button :disabled="committing" @click="commitModal = false">取消</n-button>
+          <n-button type="primary" :loading="committing" :disabled="!commitMsg.trim() || committing" @click="doCommit">提交</n-button>
         </div>
       </template>
     </n-modal>
@@ -1276,7 +1223,7 @@ watch(() => store.currentPath, (p) => {
 .git-header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 8px; }
 .git-header h2 { margin: 0; font-size: 20px; }
 .git-ws { color: var(--lr-fg-muted); font-size: 12px; margin-top: 2px; }
-/* 7 个图标钮在窄屏(360px)上放不下一行,让它换行并靠右收边。 */
+/* 图标钮在窄屏上允许换行并靠右收边。 */
 .git-toolbar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
 .git-empty { padding: 40px 0; }
 /* 初始化 / 克隆两个按钮:窄屏放不下就换行居中,别挤成一行。 */
@@ -1287,32 +1234,6 @@ watch(() => store.currentPath, (p) => {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .spacer { flex: 1; }
-.git-group { margin-bottom: 12px; }
-.git-group-head { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
-/* 行结构:XY 码 + 可换行路径 + +N -N + 按钮,全部一行流式排布。
-   路径不再单行省略(rtl 那套也去掉):overflow-wrap 允许在任意字符处断,
-   断点优先落在 / 上;数字和按钮跟在文字后面,不换到别的行。 */
-.git-file {
-  display: flex; align-items: center; gap: 4px 2px;
-  padding: 5px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.14);
-}
-/* 两个图标钮再收紧:8px 的行距在这种 28px 小钮之间显得空,4px 刚好;XY 码/路径那侧保持 8px。 */
-.git-file .git-btn + .git-btn { margin-left: -4px; }
-.git-xy {
-  flex: none; width: 20px; white-space: pre;
-  font-family: ui-monospace, monospace; font-size: 11px; color: var(--lr-fg-muted);
-}
-.git-xy.add { color: var(--lr-diff-add); }
-.git-xy.danger { color: var(--lr-danger); }
-.git-path {
-  flex: 1; min-width: 0; cursor: pointer;
-  font-family: ui-monospace, monospace; font-size: 12px;
-  overflow-wrap: anywhere; text-align: left;
-}
-/* +N -N 摘要:绿红各一段,色令牌和差异行同一套(diff 列表同款);粗体给色觉障碍第二道线索 */
-.git-nums { flex: none; font-family: ui-monospace, monospace; font-size: 11px; white-space: pre; }
-.git-nums .na { color: var(--lr-diff-add); font-weight: 600; }
-.git-nums .nd { color: var(--lr-diff-del); font-weight: 600; }
 /* 覆盖全局 .n-button 的 44px 触控下限,否则行会被撑高 */
 .git-btn { min-height: 28px; height: 28px; width: 28px; }
 /* 提交弹窗的"暂存所有"开关行:给 checkbox 一点呼吸,不与提示文案挤在一起 */
