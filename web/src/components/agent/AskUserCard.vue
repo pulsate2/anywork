@@ -240,19 +240,19 @@ watch(done, (d) => {
 
 <style scoped>
 .ask {
-  border: 1px solid var(--lr-warn);
-  border-radius: var(--lr-radius);
+  border: 1px solid var(--lr-border);
+  border-left: 2px solid var(--lr-warn);
+  border-radius: 12px;
   background: var(--lr-bg-elevated);
-  padding: 10px 12px;
+  padding: 16px;
   max-width: 100%;
 }
-.ask.done { border-color: rgba(127, 127, 127, .3); }
+.ask.done { border-color: var(--lr-border); }
 .ask-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ask-title { font-weight: 600; font-size: 13px; }
 .ask-count {
   font-family: ui-monospace, monospace; font-size: 11px;
-  padding: 0 6px; border-radius: 999px;
-  background: rgba(127, 127, 127, .12); color: var(--lr-fg-muted);
+  color: var(--lr-fg-muted); font-variant-numeric: tabular-nums;
 }
 .ask-wait { font-size: 12px; color: var(--lr-warn); margin-left: auto; }
 .ask-verdict { font-size: 12px; margin-left: auto; }
@@ -266,7 +266,7 @@ watch(done, (d) => {
 .ask-q { margin-top: 10px; }
 .ask-q-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ask-q-header {
-  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  font-size: 12px; font-weight: 500; letter-spacing: 0;
   color: var(--lr-accent, #63e2b7);
 }
 .ask-q-text { font-size: 13px; }
@@ -312,6 +312,6 @@ watch(done, (d) => {
 .ask-err { margin-top: 8px; font-size: 12px; color: var(--lr-danger); }
 
 /* 取消在左,上一题/下一题/提交在右 */
-.ask-ops { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.ask-ops { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ask-ops > :first-child { margin-right: auto; }
 </style>

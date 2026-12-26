@@ -227,18 +227,22 @@ async function onFiles(files: FileList | null) {
       class="composer-input"
       :placeholder="uploading ? '上传附件中…'
         : locked ? 'Agent 正在等你的回答,请先回答上方提问…'
-        : '发消息给 Agent(回车换行,Ctrl+Enter 发送,/ 查看指令)…'"
+        : '发送消息，输入 / 查看指令'"
+      aria-label="发送给 Agent 的消息"
       @keydown="onKeydown"
     />
     <div class="composer-row">
       <button
-        type="button" class="attach-btn" title="上传附件"
+        type="button" class="attach-btn" title="上传附件" aria-label="上传附件"
         :disabled="disabled || locked || uploading || !sessionId" @click="fileEl?.click()"
       >
         <n-icon :component="AttachOutline" />
       </button>
       <input ref="fileEl" type="file" multiple hidden @change="onFiles(($event.target as HTMLInputElement).files)" />
-      <div class="composer-hint">{{ uploading ? '附件上传中…' : 'Ctrl+Enter 发送' }}</div>
+      <div class="composer-hint">
+        <span v-if="uploading">附件上传中…</span>
+        <template v-else-if="!running"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd><span>发送</span></template>
+      </div>
       <n-button
         v-if="running" class="composer-btn" type="warning" secondary
         :loading="stopping" :title="stopping ? '正在停止,等回合收尾…' : '打断当前回合'"
@@ -259,15 +263,16 @@ async function onFiles(files: FileList | null) {
 </template>
 
 <style scoped>
-.composer { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px 0 2px; }
-.composer-attachments { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.composer { position: relative; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--lr-border); border-radius: 12px; background: var(--lr-bg-elevated); }
+.composer:focus-within { border-color: color-mix(in srgb, var(--lr-accent) 50%, var(--lr-border)); }
+.composer-attachments { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .composer-input {
   width: 100%;
-  min-height: 58px; max-height: 132px;
-  padding: 10px 12px;
-  border: 1px solid rgba(127, 127, 127, .3);
-  border-radius: var(--lr-radius);
-  background: var(--lr-bg-elevated);
+  min-height: 64px; max-height: 132px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--lr-fg);
   font: inherit; font-size: 15px; line-height: 1.5;
   resize: none; outline: none;
@@ -276,35 +281,37 @@ async function onFiles(files: FileList | null) {
 .composer-input:focus { border-color: var(--lr-accent); }
 .composer-input:disabled { opacity: .55; }
 .composer-row { display: flex; align-items: center; gap: 8px; }
-.composer-hint { flex: 1; min-width: 0; font-size: 11px; color: var(--lr-fg-muted); }
-.composer-btn { flex: none; min-width: var(--lr-touch); }
+.composer-hint { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--lr-fg-muted); overflow: hidden; white-space: nowrap; }
+.composer-hint kbd { padding: 0 4px; border: 1px solid var(--lr-border); border-radius: 4px; font: 11px/20px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.composer-btn { flex: none; min-width: var(--lr-touch); border-radius: 8px; }
+.composer-btn.n-button--primary-type:not(.n-button--disabled) { color: #fff; }
 .attach-btn {
   flex: none;
-  width: var(--lr-touch); height: 36px;
+  width: 36px; height: 36px;
   display: flex; align-items: center; justify-content: center;
-  border: 1px solid rgba(127, 127, 127, .3);
-  border-radius: var(--lr-radius);
-  background: var(--lr-bg-elevated); color: var(--lr-fg-muted);
+  border: 0;
+  border-radius: 8px;
+  background: transparent; color: var(--lr-fg-muted);
   cursor: pointer; font-size: 18px;
   -webkit-tap-highlight-color: transparent;
 }
 .attach-btn:disabled { opacity: .5; }
+.attach-btn:focus-visible { outline: 2px solid var(--lr-accent); outline-offset: -2px; }
 
 /* "/" 指令候选:浮在输入框上方(mousedown 防止点选时失焦丢候选) */
 .slash {
   position: absolute; bottom: 100%; left: 0; right: 0;
   margin-bottom: 4px;
   background: var(--lr-bg-elevated);
-  border: 1px solid rgba(127, 127, 127, .25);
+  border: 1px solid var(--lr-border);
   border-radius: var(--lr-radius);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
   overflow: hidden;
   max-height: 40dvh; overflow-y: auto;
   z-index: 5;
 }
 .slash-item {
   display: flex; align-items: baseline; gap: 8px;
-  width: 100%; min-height: 38px; padding: 6px 12px;
+  width: 100%; min-height: 44px; padding: 8px 12px;
   appearance: none; border: 0; background: transparent;
   font: inherit; text-align: left; cursor: pointer;
   color: var(--lr-fg);
@@ -314,4 +321,7 @@ async function onFiles(files: FileList | null) {
 .slash-name { font-family: ui-monospace, monospace; font-weight: 600; font-size: 13px; }
 .slash-args { font-family: ui-monospace, monospace; font-size: 11px; color: var(--lr-fg-muted); }
 .slash-desc { margin-left: auto; font-size: 12px; color: var(--lr-fg-muted); }
+@media (pointer: coarse) {
+  .attach-btn { width: 40px; height: 44px; }
+}
 </style>

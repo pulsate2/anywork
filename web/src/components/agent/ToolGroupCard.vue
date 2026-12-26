@@ -251,15 +251,15 @@ function rowTarget(c: AgentToolCall): string {
 
 <style scoped>
 .group-card {
-  border: 1px solid rgba(127, 127, 127, .18);
-  border-radius: var(--lr-radius);
+  border: 1px solid var(--lr-border);
+  border-radius: 12px;
   background: var(--lr-bg-elevated);
   overflow: hidden;
 }
 .group-card.error { border-color: rgba(220, 38, 38, .45); }
 .group-head {
   display: flex; align-items: center; gap: 8px;
-  width: 100%; min-height: 38px; padding: 6px 10px;
+  width: 100%; min-height: 44px; padding: 8px 12px;
   appearance: none; border: 0; background: transparent;
   font: inherit; font-size: 13px; color: var(--lr-fg);
   cursor: pointer; text-align: left;
@@ -272,6 +272,7 @@ function rowTarget(c: AgentToolCall): string {
 }
 .group-caret::before { content: '›'; font-weight: 600; }
 .group-caret.open { transform: rotate(90deg); }
+.group-head:focus-visible, .group-item:focus-visible { outline: 2px solid var(--lr-accent); outline-offset: -2px; }
 /* 状态图标:完成=绿圈勾,出错=红圈叉,运行中=spinner(hapi 同款) */
 .group-state { flex: none; width: 14px; height: 14px; color: var(--lr-fg-muted); }
 .group-state svg, .item-state svg, .item-icon svg { width: 100%; height: 100%; display: block; }

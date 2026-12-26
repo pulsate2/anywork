@@ -27,17 +27,6 @@ const props = defineProps<{
   permissionMode?: string
 }>()
 
-// claude code 同款思考动词:进入 running 时随机挑一个,回合内不再跳变。
-const VERBS = [
-  'Brewing', 'Pondering', 'Cooking', 'Vibing', 'Mulling', 'Scheming',
-  'Tinkering', 'Percolating', 'Conjuring', 'Wrangling', 'Simmering',
-  'Crunching', 'Divining', 'Marinating', 'Wizarding', 'Noodling',
-]
-const verb = ref(VERBS[0])
-watch(() => props.state, (s) => {
-  if (s === 'running') verb.value = VERBS[Math.floor(Math.random() * VERBS.length)]
-})
-
 // 思考中计时(claude code 同款动词旁的秒数):优先锚定父组件给的服务端
 // 起始时刻(刷新/重进后接着跳),没有才本地从 0 起表。等待审批/回答也算
 // 在时长里(回合没结束)。离开 running 停表不清零,最后一次时长留在文本
@@ -77,7 +66,7 @@ const status = computed(() => {
   if (props.state === 'running') {
     // 计时只在忙态显示;等审批/回答时表已停,后面那截等待时间不计(claude 同款口径)。
     const t = props.pendingAsk || props.pendingApproval ? '' : ` ${fmtElapsed(elapsed.value)}`
-    return { text: `${verb.value}…${t}`, tone: 'busy', pulse: true }
+    return { text: `处理中…${t}`, tone: 'busy', pulse: true }
   }
   // hapi 同款:进程活着就"在线"(绿),进程没了"离线"(灰,发消息可复活)。
   // idle 时带上刚结束那回合的耗时(时间线上也有 ⏱️ 行,底部这里是常驻一眼可见)。
@@ -170,16 +159,16 @@ const perm = computed(() => PERM_LABELS[props.permissionMode || ''])
 
 <style scoped>
 .statusbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 0 2px;
-  min-height: 22px;
-  font-size: 12px; line-height: 1.4;
+  flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
+  padding: 8px 0;
+  min-height: 32px;
+  font-size: 12px; line-height: 1.6;
 }
-.sb-left, .sb-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sb-right { flex: none; flex-wrap: wrap; justify-content: flex-end; }
-.sb-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.sb-left, .sb-right { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.sb-right { flex: 1 1 160px; justify-content: flex-end; }
+.sb-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .sb-dot.idle { background: var(--lr-ok); }
-.sb-dot.busy { background: #3b82f6; }
+.sb-dot.busy { background: var(--lr-accent); }
 .sb-dot.warn { background: var(--lr-warn); }
 .sb-dot.dead { background: var(--lr-fg-muted); }
 .sb-dot.pulse { animation: sb-pulse 1.4s ease-in-out infinite; }
@@ -190,7 +179,7 @@ const perm = computed(() => PERM_LABELS[props.permissionMode || ''])
 .sb-text.warn { color: var(--lr-warn); }
 .sb-text.dead { color: var(--lr-fg-muted); }
 /* 思考中:动词 + 计时;跑动态由左侧状态点的 pulse 动画表达 */
-.sb-verb { white-space: nowrap; color: #3b82f6; display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.sb-verb { white-space: nowrap; color: var(--lr-accent); display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 
 /* 上下文用量:纯文字标签;>70% 黄、>90% 红 */
 .sb-ctx {
@@ -207,9 +196,12 @@ const perm = computed(() => PERM_LABELS[props.permissionMode || ''])
 .sb-effort { white-space: nowrap; font-size: 11px; color: var(--lr-fg-muted); }
 .sb-perm { white-space: nowrap; font-size: 11px; }
 .sb-perm.idle { color: var(--lr-fg-muted); }
-.sb-perm.info { color: #3b82f6; }
+.sb-perm.info { color: var(--lr-accent); }
 .sb-perm.warn { color: var(--lr-warn); }
 .sb-perm.danger { color: var(--lr-danger); }
+@media (prefers-reduced-motion: reduce) {
+  .sb-dot.pulse { animation: none; }
+}
 </style>
 
 <!-- popover 渲染到 body,scoped 不作用于内容,放非 scoped 块 -->

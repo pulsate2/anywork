@@ -254,6 +254,16 @@ const lightboxOpen = computed({
      本组件在 ToolDetailModal(全局详情)与 StepsModal(子 agent 过程右栏)里
      都经 n-modal 渲染,规则跟着组件走,两处都能吃到。 -->
 <style>
+.n-card.n-modal.tool-modal:not(.steps-modal) {
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--lr-bg-elevated);
+  color: var(--lr-fg);
+}
+.n-card.n-modal.tool-modal:not(.steps-modal) > .n-card-header { flex: none; padding: 20px; }
+.n-card.n-modal.tool-modal:not(.steps-modal) > .n-card-content { min-height: 0; padding: 0 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
 .tool-detail { display: flex; flex-direction: column; gap: 12px; }
 .tool-modal .tool-block {
   margin: 0; padding: 8px 10px;

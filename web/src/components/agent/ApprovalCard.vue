@@ -64,12 +64,13 @@ const verdict = computed(() => {
 
 <style scoped>
 .appr {
-  border: 1px solid var(--lr-warn);
-  border-radius: var(--lr-radius);
+  border: 1px solid var(--lr-border);
+  border-left: 2px solid var(--lr-warn);
+  border-radius: 12px;
   background: var(--lr-bg-elevated);
-  padding: 10px 12px;
+  padding: 16px;
 }
-.appr.done { border-color: rgba(127, 127, 127, .3); }
+.appr.done { border-color: var(--lr-border); }
 .appr-top { display: flex; align-items: center; gap: 8px; }
 .appr-tool { font-weight: 600; font-size: 13px; font-family: ui-monospace, monospace; margin-right: auto; }
 .appr-wait { font-size: 12px; color: var(--lr-warn); }
@@ -89,6 +90,6 @@ const verdict = computed(() => {
 }
 .appr-args.expanded { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 三键:拒绝在左(破坏性),允许/本会话允许在右;允许=次样式,本会话=主样式 */
-.appr-ops { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.appr-ops { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .appr-ops > :first-child { margin-right: auto; }
 </style>

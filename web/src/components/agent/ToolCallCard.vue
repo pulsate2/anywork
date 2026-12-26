@@ -366,8 +366,8 @@ const inlineDiff = computed(() =>
 
 <style scoped>
 .tool-card {
-  border: 1px solid rgba(127, 127, 127, .18);
-  border-radius: var(--lr-radius);
+  border: 1px solid var(--lr-border);
+  border-radius: 12px;
   background: var(--lr-bg-elevated);
   overflow: hidden;
 }
@@ -375,7 +375,7 @@ const inlineDiff = computed(() =>
 .tool-approval { border: 0; border-top: 1px solid rgba(127, 127, 127, .14); border-radius: 0; }
 /* 分类图标槽(hapi 同款 14px):颜色跟 muted,状态色只留给右侧状态图标 */
 .tool-icon {
-  flex: none; width: 14px; height: 14px;
+  flex: none; width: 16px; height: 16px;
   color: var(--lr-fg-muted);
 }
 .tool-icon svg, .tool-state svg {
@@ -389,13 +389,14 @@ const inlineDiff = computed(() =>
 .tool-card.error { border-color: rgba(220, 38, 38, .45); }
 .tool-head {
   display: flex; align-items: center; gap: 8px;
-  width: 100%; min-height: 38px; padding: 6px 10px;
+  width: 100%; min-height: 44px; padding: 8px 12px;
   appearance: none; border: 0; background: transparent;
   font: inherit; font-size: 13px; color: var(--lr-fg);
   cursor: pointer; text-align: left;
   -webkit-tap-highlight-color: transparent;
 }
 .tool-name { flex: none; font-weight: 600; font-size: 12px; font-family: ui-monospace, monospace; }
+.tool-head:focus-visible { outline: 2px solid var(--lr-accent); outline-offset: -2px; }
 .tool-brief {
   min-width: 0; flex: 1;
   /* 摘要固定单行,超长显示省略号;点卡头在详情弹窗看完整命令 */

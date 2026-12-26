@@ -3,8 +3,9 @@
 // ~/.claude/settings.json 或 ~/.codex/config.toml + auth.json,CLI 下次启动自己读到。
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  NAutoComplete, NButton, NEmpty, NInput, NModal, NPopconfirm, NSelect, NSpin, NTag, useMessage,
+  NAutoComplete, NButton, NDropdown, NEmpty, NIcon, NInput, NModal, NPopconfirm, NSelect, NSpin, useMessage,
 } from 'naive-ui'
+import { AddOutline, EllipsisHorizontalOutline, SearchOutline, TrashOutline } from '@vicons/ionicons5'
 import { api, type AiApp, type AiProvider } from '@/api/client'
 import {
   PI_API_CHOICES, categoryLabel, presetsFor, readFields, writeField, type FieldName,
@@ -406,6 +407,20 @@ function onImportPick(ev: Event) {
     .finally(() => { input.value = '' })
 }
 
+function providerActions(p: AiProvider) {
+  return [
+    { label: '复制配置', key: 'copy' },
+    { label: '转换配置', key: 'convert' },
+    ...(p.websiteUrl ? [{ label: '打开官网', key: 'website' }] : []),
+  ]
+}
+
+function runProviderAction(key: string | number, p: AiProvider) {
+  if (key === 'copy') openCopy(p)
+  else if (key === 'convert') openConvert(p)
+  else if (key === 'website') window.open(p.websiteUrl, '_blank', 'noopener,noreferrer')
+}
+
 watch(app, load)
 watch(() => {
   const fields = readFields(editApp.value, configText.value, authText.value)
@@ -416,16 +431,22 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page-content">
+  <div class="page-content ai-page">
     <div class="ai-head">
-      <h2>AI 配置</h2>
-      <n-button size="small" type="primary" @click="openCreate">新增配置</n-button>
+      <div>
+        <h2>AI 配置</h2>
+        <p class="ai-subtitle">管理接口与模型配置</p>
+      </div>
+      <n-button size="small" type="primary" @click="openCreate">
+        <template #icon><n-icon :component="AddOutline" :size="16" /></template>
+        新增配置
+      </n-button>
     </div>
 
     <div class="ai-bar">
       <!-- 切换条自己画:naive-ui 里没有内容的 n-tab-pane 会渲染成一个没有文字的标签,
            整条切换器等于消失了(见 tabs/src/Tabs.mjs 对空 slot 的归一化)。 -->
-      <div class="ai-switch" role="tablist">
+      <div class="ai-switch" role="tablist" aria-label="AI 客户端">
         <button v-for="a in APPS" :key="a.value" type="button" role="tab" class="ai-seg"
           :class="{ on: app === a.value }" :aria-selected="app === a.value" @click="app = a.value">
           {{ a.label }}
@@ -440,7 +461,9 @@ onMounted(load)
       @change="onImportPick" />
 
     <n-input v-model:value="searchQ" size="small" clearable :placeholder="`搜索 ${activeApp.label} 配置`"
-      class="ai-search" />
+      class="ai-search" :input-props="{ 'aria-label': '搜索配置' }">
+      <template #prefix><n-icon :component="SearchOutline" :size="16" /></template>
+    </n-input>
 
     <n-spin :show="loading">
       <n-empty v-if="!providers.length" :description="`还没有 ${activeApp.label} 的配置`" class="ai-empty">
@@ -453,15 +476,15 @@ onMounted(load)
         <div v-for="p in filtered" :key="p.id" class="ai-card" :class="{ on: p.isCurrent }">
           <div class="ai-top">
             <span class="ai-name">{{ p.name }}</span>
-            <n-tag v-if="p.isCurrent" type="success" size="small" :bordered="false">当前</n-tag>
-            <n-tag size="small" :bordered="false">{{ categoryLabel(p.category) }}</n-tag>
+            <span v-if="p.isCurrent" class="ai-current">当前配置</span>
+            <span class="ai-category">{{ categoryLabel(p.category) }}</span>
           </div>
           <div class="ai-meta">
             <div class="ai-row">
-              <span class="ai-k">端点</span><span class="ai-v">{{ baseUrlOf(p) }}</span>
+              <span class="ai-k">端点</span><span class="ai-v" :title="baseUrlOf(p)">{{ baseUrlOf(p) }}</span>
             </div>
             <div v-if="modelOf(p)" class="ai-row">
-              <span class="ai-k">模型</span><span class="ai-v">{{ modelOf(p) }}</span>
+              <span class="ai-k">模型</span><span class="ai-v" :title="modelOf(p)">{{ modelOf(p) }}</span>
             </div>
           </div>
           <div class="ai-ops">
@@ -471,20 +494,24 @@ onMounted(load)
             </n-button>
             <n-button v-else class="ai-btn" size="tiny" secondary :loading="busy === p.id"
               title="用这份记录重写配置文件,覆盖机器上的改动" @click="applyNow(p)">
-              立即设定
+              重新应用
             </n-button>
             <n-button class="ai-btn" size="tiny" quaternary @click="openEdit(p)">编辑</n-button>
-            <n-button class="ai-btn" size="tiny" quaternary @click="openCopy(p)">复制</n-button>
-            <n-button class="ai-btn ai-convert" size="tiny" quaternary @click="openConvert(p)">转换</n-button>
-            <n-button v-if="p.websiteUrl" class="ai-btn" size="tiny" quaternary tag="a"
-              :href="p.websiteUrl" target="_blank" rel="noreferrer">
-              官网
-            </n-button>
+            <div class="ai-ops-spacer"></div>
+            <n-dropdown trigger="click" :options="providerActions(p)" @select="(key) => runProviderAction(key, p)">
+              <n-button class="ai-btn ai-icon-btn" size="tiny" quaternary
+                :aria-label="`${p.name}的更多操作`" title="更多操作">
+                <template #icon><n-icon :component="EllipsisHorizontalOutline" :size="16" /></template>
+              </n-button>
+            </n-dropdown>
             <n-popconfirm @positive-click="remove(p)">
               <template #trigger>
-                <n-button class="ai-btn" size="tiny" quaternary type="error">删除</n-button>
+                <n-button class="ai-btn ai-icon-btn" size="tiny" quaternary type="error"
+                  :aria-label="`删除${p.name}`" title="删除配置">
+                  <template #icon><n-icon :component="TrashOutline" :size="16" /></template>
+                </n-button>
               </template>
-              删掉 {{ p.name }}?真实配置文件保持原样。
+              删除“{{ p.name }}”？真实配置文件保持原样。
             </n-popconfirm>
           </div>
         </div>
@@ -496,36 +523,36 @@ onMounted(load)
         从 {{ convertedFrom }} 生成新配置,原配置不会修改;保存后仍需点“设为当前”才会生效。
         <div v-for="warning in conversionWarnings" :key="warning" class="ai-conversion-warning">{{ warning }}</div>
       </div>
-      <div class="form">
-        <label>预设</label>
+      <div class="form ai-edit-form">
+        <div class="ai-section-title">基本信息</div>
+        <label for="ai-provider-preset">预设</label>
         <n-select v-model:value="presetName" :options="presetOptions" clearable
+          :input-props="{ id: 'ai-provider-preset' }"
           :placeholder="`选一个 ${editingApp.label} 供应商自动填好,也可以全手填`" @update:value="applyPreset" />
-        <label>配置名</label>
-        <n-input v-model:value="editName" placeholder="如 Kimi / 公司代理" />
+        <label for="ai-provider-name">配置名</label>
+        <n-input v-model:value="editName" :input-props="{ id: 'ai-provider-name' }" placeholder="如 Kimi / 公司代理" />
+        <div class="ai-section-title">接口连接</div>
         <template v-if="editApp === 'pi'">
           <label>接口协议</label>
           <n-select v-model:value="piApi" :options="apiOptions" />
           <div class="ai-hint">选 Claude(Anthropic Messages)时,接口地址要填供应商的 /anthropic 端点。</div>
         </template>
-        <label>接口地址</label>
-        <n-input v-model:value="baseUrl" :placeholder="baseUrlHint" />
-        <label>API Key</label>
-        <n-input v-model:value="apiKey" type="password" show-password-on="click" :placeholder="keyHint" />
-        <label>模型</label>
-        <n-auto-complete v-if="availableModels.length" v-model:value="modelName" class="ai-model-input"
-          :options="modelOptions" :get-show="() => true" :placeholder="modelHint"
-          @update:value="modelQuery = $event || ''" @focus="modelQuery = ''" @select="modelQuery = ''">
-          <template #suffix>
-            <n-button size="tiny" quaternary :loading="fetchingModels" @mousedown.prevent
-              @click.stop="fetchModelList">获取模型列表</n-button>
-          </template>
-        </n-auto-complete>
-        <n-input v-else v-model:value="modelName" class="ai-model-input" :placeholder="modelHint">
-          <template #suffix>
-            <n-button size="tiny" quaternary :loading="fetchingModels" @mousedown.prevent
-              @click.stop="fetchModelList">获取模型列表</n-button>
-          </template>
-        </n-input>
+        <label for="ai-provider-url">接口地址</label>
+        <n-input v-model:value="baseUrl" :input-props="{ id: 'ai-provider-url' }" :placeholder="baseUrlHint" />
+        <label for="ai-provider-key">API Key</label>
+        <n-input v-model:value="apiKey" :input-props="{ id: 'ai-provider-key' }" type="password" show-password-on="click" :placeholder="keyHint" />
+        <label for="ai-provider-model">模型</label>
+        <div class="ai-model-field">
+          <n-auto-complete v-if="availableModels.length" v-model:value="modelName" class="ai-model-input"
+            :input-props="{ id: 'ai-provider-model' }" :options="modelOptions" :get-show="() => true" placeholder="留空使用默认模型"
+            @update:value="modelQuery = $event || ''" @focus="modelQuery = ''" @select="modelQuery = ''" />
+          <n-input v-else v-model:value="modelName" class="ai-model-input"
+            :input-props="{ id: 'ai-provider-model' }" placeholder="留空使用默认模型" />
+          <n-button secondary :loading="fetchingModels" @mousedown.prevent
+            @click="fetchModelList">获取模型列表</n-button>
+        </div>
+        <div class="ai-hint">{{ modelHint }}</div>
+        <div class="ai-section-title">配置文件</div>
         <template v-if="editApp === 'claude'">
           <label>settings.json</label>
           <n-input v-model:value="configText" type="textarea" :autosize="{ minRows: 8, maxRows: 20 }"
@@ -580,46 +607,78 @@ onMounted(load)
 </template>
 
 <style scoped>
-.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.ai-head h2 { margin: 0; font-size: 20px; }
-.ai-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 10px 0 12px; }
+.ai-page { line-height: 1.6; line-break: strict; }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.ai-head h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.ai-subtitle { margin: 4px 0 0; font-size: 13px; color: var(--lr-fg-muted); }
+.ai-head > .n-button { flex: none; color: #fff; }
+.ai-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 24px 0 16px; border-bottom: 1px solid var(--lr-border); }
 .ai-tools { display: flex; gap: 8px; }
 .ai-file { display: none; }
-.ai-search { max-width: 320px; margin-bottom: 12px; }
+.ai-search { max-width: 360px; margin-bottom: 20px; }
 
-.ai-switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--lr-radius); background: rgba(127, 127, 127, .12); }
+.ai-switch { display: inline-flex; gap: 16px; }
 .ai-seg {
-  appearance: none; border: 0; background: transparent; cursor: pointer;
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--lr-fg-muted);
-  height: 32px; padding: 0 16px; border-radius: calc(var(--lr-radius) - 4px);
+  appearance: none; border: 0; border-bottom: 2px solid transparent; background: transparent; cursor: pointer;
+  font: inherit; font-size: 14px; font-weight: 500; color: var(--lr-fg-muted);
+  min-height: 44px; padding: 0 4px;
 }
-.ai-seg.on { background: var(--lr-bg-elevated); color: var(--lr-accent); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+.ai-seg.on { color: var(--lr-accent); border-bottom-color: var(--lr-accent); }
+.ai-seg:focus-visible { outline: 2px solid var(--lr-accent); outline-offset: -2px; border-radius: 4px; }
 
 .ai-empty { padding: 40px 0; }
 
-.ai-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.ai-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; }
 .ai-card {
-  display: flex; flex-direction: column; gap: 8px; padding: 12px;
-  background: var(--lr-bg-elevated); border: 1px solid rgba(127, 127, 127, .14);
-  border-radius: var(--lr-radius);
+  position: relative; min-width: 0;
+  display: flex; flex-direction: column; gap: 16px; padding: 20px;
+  background: var(--lr-bg-elevated); border: 1px solid var(--lr-border);
+  border-radius: 12px;
 }
-.ai-card.on { border-color: var(--lr-accent); }
-.ai-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ai-name { font-weight: 600; font-size: 15px; margin-right: auto; word-break: break-all; }
-.ai-meta { display: flex; flex-direction: column; gap: 4px; }
-.ai-row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+.ai-card.on::before { content: ''; position: absolute; left: 0; top: 20px; bottom: 20px; width: 2px; border-radius: 2px; background: var(--lr-accent); }
+.ai-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ai-name { min-width: 0; font-weight: 600; font-size: 15px; margin-right: auto; overflow-wrap: anywhere; }
+.ai-current { font-size: 12px; color: var(--lr-accent); }
+.ai-category { font-size: 12px; color: var(--lr-fg-muted); }
+.ai-meta { display: flex; flex-direction: column; gap: 8px; min-height: 48px; }
+.ai-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: baseline; gap: 12px; font-size: 12px; }
 .ai-k { flex: none; color: var(--lr-fg-muted); }
-.ai-v { min-width: 0; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
-/* 全局给 .n-button 定了 44px 触控高度,卡片里的操作行要压回小尺寸。 */
-.ai-btn { min-height: 28px; height: 28px; }
+.ai-v { min-width: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ops { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--lr-border); }
+.ai-ops-spacer { flex: 1; }
+.ai-btn { min-height: 32px; height: 32px; padding: 0 8px; border-radius: 8px; }
+.ai-icon-btn { width: 32px; padding: 0; }
 
 .ai-hint { font-size: 12px; color: var(--lr-fg-muted); line-height: 1.5; }
 .ai-conversion-note { margin-bottom: 12px; font-size: 12px; color: var(--lr-fg-muted); line-height: 1.6; }
 .ai-conversion-warning { color: var(--lr-accent); margin-top: 4px; }
-.form { display: flex; flex-direction: column; gap: 8px; }
-.form label { font-size: 12px; color: var(--lr-fg-muted); }
+.form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.form label { margin-top: 8px; font-size: 13px; color: var(--lr-fg-muted); }
+.form label:first-child { margin-top: 0; }
+.ai-section-title { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--lr-border); font-size: 14px; font-weight: 600; }
+.ai-section-title:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.ai-model-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ai-model-input { flex: 1; min-width: 0; }
+.ai-model-field > .n-button { flex: none; padding: 0 12px; }
 .ai-foot { display: flex; justify-content: flex-end; gap: 8px; }
-.ai-modal { width: min(620px, calc(100vw - 24px)); }
-.mono :deep(textarea) { font-family: ui-monospace, monospace; font-size: 12px; }
+:global(.n-card.n-modal.ai-modal) { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; border-radius: 16px; background: var(--lr-bg-elevated); color: var(--lr-fg); }
+:global(.n-card.n-modal.ai-modal > .n-card-header) { flex: none; padding: 20px; }
+/* Naive UI 的内容区是独立块 n-card-content,由它在弹窗内部滚动。 */
+:global(.n-card.n-modal.ai-modal > .n-card-content) { min-height: 0; padding: 0 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
+:global(.n-card.n-modal.ai-modal > .n-card__footer) { flex: none; padding: 16px 20px; border-top: 1px solid var(--lr-border); }
+:global(.ai-modal .n-button--primary-type:not(.n-button--secondary):not(.n-button--disabled)) { color: #fff; }
+.mono :deep(textarea) { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; line-height: 1.6; }
+@media (max-width: 480px) {
+  .ai-head { align-items: flex-start; gap: 12px; }
+  .ai-subtitle { max-width: 160px; }
+  .ai-switch { gap: 12px; }
+  .ai-bar { gap: 8px; margin-top: 16px; }
+  .ai-search { max-width: none; }
+  .ai-card { padding: 16px; }
+  .ai-tools { gap: 4px; margin-left: auto; }
+}
+@media (pointer: coarse) {
+  .ai-btn { min-height: 44px; }
+  .ai-icon-btn { width: 40px; }
+}
 </style>

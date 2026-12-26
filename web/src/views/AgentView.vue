@@ -6,7 +6,13 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   NButton, NEmpty, NIcon, NInputNumber, NModal, NPopconfirm, NSelect, NSpin, NSwitch, useMessage,
 } from 'naive-ui'
-import { AddOutline, CheckboxOutline, CopyOutline, HourglassOutline, StopOutline, TrashOutline } from '@vicons/ionicons5'
+import {
+  ArchiveOutline, ArrowBackOutline, ArrowDownOutline, CheckboxOutline,
+  CheckmarkOutline, CheckmarkCircleOutline, ChevronForwardOutline, ChatbubbleOutline,
+  CopyOutline, EllipseOutline, FolderOpenOutline, HourglassOutline, NotificationsOutline,
+  RadioOutline, RadioButtonOnOutline, SettingsOutline, StopOutline, TimeOutline,
+  TrashOutline, WarningOutline,
+} from '@vicons/ionicons5'
 import { api, type AgentAskUser, type AgentAskUserResult, type AgentCompaction, type AgentEvent, type AgentPermissionReq, type AgentQueuedMsg, type AgentReasoning, type AgentResumableSession, type AgentSession, type AgentStatusPayload, type AgentStreamSnapshot, type AgentSystemInfo, type AgentToolCall, type AgentUsage } from '@/api/client'
 import { AgentWS } from '@/api/agent'
 import { renderAgentMarkdown } from '@/utils/markdown'
@@ -612,18 +618,17 @@ function compactionText(p: AgentCompaction): string {
   return '会话已压缩'
 }
 
-// sysinfoIcon 系统信息行前缀图标:重试 ⏳ / 上限 ⚠️ / 回合统计 ⏱️ / recap 💭 /
-// 后台通知 🔔(失败 ⚠️)/ 监视器事件 📡。
-function sysinfoIcon(p: AgentSystemInfo): string {
+// 系统状态使用与操作栏一致的线性图标。
+function sysinfoIcon(p: AgentSystemInfo) {
   switch (p.type) {
-    case 'api_error': return p.retry || p.status === 'retrying' ? '⏳' : '⚠️'
-    case 'turn_duration': return '⏱️'
+    case 'api_error': return p.retry || p.status === 'retrying' ? HourglassOutline : WarningOutline
+    case 'turn_duration': return TimeOutline
     case 'task_notification': {
-      if (p.status === 'failed') return '⚠️'
-      if ((p.text || '').startsWith('Monitor event:')) return '📡'
-      return '🔔'
+      if (p.status === 'failed') return WarningOutline
+      if ((p.text || '').startsWith('Monitor event:')) return RadioOutline
+      return NotificationsOutline
     }
-    default: return '💭'
+    default: return ChatbubbleOutline
   }
 }
 
@@ -1730,8 +1735,11 @@ onBeforeUnmount(() => {
 
     <!-- ---- 会话列表 ---- -->
     <div class="list-col">
-      <div class="agent-head">
-        <h2>Agent 会话</h2>
+      <div class="agent-head" :class="{ selecting: selectMode }">
+        <div class="agent-heading">
+          <h2>Agent 会话</h2>
+          <p class="agent-subtitle">按工作区查看和继续对话</p>
+        </div>
         <div class="agent-head-ops">
           <template v-if="selectMode">
             <n-button size="small" secondary @click="toggleSelectAll">{{ allSelected ? '取消全选' : (moreGroups.size ? '全选已加载' : '全选') }}</n-button>
@@ -1746,29 +1754,42 @@ onBeforeUnmount(() => {
             <n-button size="small" secondary @click="exitSelectMode">完成</n-button>
           </template>
           <template v-else>
-            <n-button size="small" secondary title="选择" aria-label="选择" @click="enterSelectMode">
-              <template #icon><n-icon :component="CheckboxOutline" /></template>
+            <n-button size="small" title="选择" aria-label="选择" @click="enterSelectMode">
+              <template #icon>
+                <svg class="agent-head-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m3 6 2 2 3-4M12 6h9M3 17l2 2 3-4M12 17h9" />
+                </svg>
+              </template>
             </n-button>
-            <n-button size="small" secondary title="清理" aria-label="清理" @click="openCleanup">
-              <template #icon><n-icon :component="HourglassOutline" /></template>
+            <n-button size="small" title="清理" aria-label="清理" @click="openCleanup">
+              <template #icon>
+                <svg class="agent-head-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m14 4 6 6a2 2 0 0 1 0 3l-7 7H7l-4-4a2 2 0 0 1 0-3l8-9a2 2 0 0 1 3 0ZM8 8l8 8M13 20h8" />
+                </svg>
+              </template>
             </n-button>
             <n-button size="small" type="primary" title="新建会话" aria-label="新建会话" @click="openCreate">
-              <template #icon><n-icon :component="AddOutline" /></template>
+              <template #icon>
+                <svg class="agent-head-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </template>
             </n-button>
           </template>
         </div>
       </div>
       <n-spin :show="loading">
-        <n-empty v-if="!sessions.length" description="还没有会话。新建一个,在手机上遥控 Claude Code。" class="agent-empty">
+        <n-empty v-if="!sessions.length" description="暂无会话，创建一个开始对话" class="agent-empty">
           <template #extra>
             <n-button size="small" @click="openCreate">新建会话</n-button>
           </template>
         </n-empty>
         <div v-else class="sess-list">
           <div v-for="g in sessionGroups" :key="g.workspace" class="sess-group">
-            <button type="button" class="sess-group-head" @click="toggleGroup(g)">
-              <span class="sess-chevron" :class="{ open: !isCollapsed(g) }">▸</span>
-              <span class="sess-group-path">{{ g.workspace }}</span>
+            <button type="button" class="sess-group-head" :aria-expanded="!isCollapsed(g)" @click="toggleGroup(g)">
+              <n-icon class="sess-chevron" :class="{ open: !isCollapsed(g) }" :component="ChevronForwardOutline" :size="16" aria-hidden="true" />
+              <n-icon :component="FolderOpenOutline" :size="16" aria-hidden="true" />
+              <span class="sess-group-path" :title="g.workspace">{{ g.workspace }}</span>
               <!-- 折叠时露个数量,展开就不占地方。"+" = 这个目录还有更早的没拉 -->
               <span v-if="isCollapsed(g)" class="sess-count">{{ g.list.length }}{{ moreGroups.has(g.workspace) ? '+' : '' }}</span>
             </button>
@@ -1779,12 +1800,14 @@ onBeforeUnmount(() => {
               >
                 <button
                   v-if="selectMode" type="button" class="sess-check"
-                  :title="selectedIds.has(s.id) ? '取消选择' : '选择'" @click="toggleSelect(s.id)"
+                  :title="selectedIds.has(s.id) ? '取消选择' : '选择'" :aria-pressed="selectedIds.has(s.id)" @click="toggleSelect(s.id)"
                 >
-                  <span class="sess-check-box">{{ selectedIds.has(s.id) ? '✓' : '' }}</span>
+                  <span class="sess-check-box"><n-icon v-if="selectedIds.has(s.id)" :component="CheckmarkOutline" :size="16" /></span>
                 </button>
                 <button
                   type="button" class="sess-main"
+                  :aria-current="s.id === selectedId ? 'true' : undefined"
+                  :aria-pressed="selectMode ? selectedIds.has(s.id) : undefined"
                   @click="selectMode ? toggleSelect(s.id) : openSession(s.id)"
                 >
                   <div class="sess-title-row">
@@ -1792,20 +1815,20 @@ onBeforeUnmount(() => {
                     <span class="sess-title">{{ s.title || '未命名会话' }}</span>
                   </div>
                   <div class="sess-meta">
-                    <span class="sess-app">{{ s.app === 'claude' ? 'Claude Code' : s.app }}</span>
+                    <span class="sess-app">{{ appLabels[s.app].trim() }}</span>
                     <span class="sess-time">{{ timeAgo(s.updatedAt) }}</span>
                   </div>
                 </button>
                 <div v-if="!selectMode" class="sess-ops">
                   <n-button
                     v-if="s.status !== 'dead'" size="tiny" quaternary type="error"
-                    title="结束进程" @click="killSession(s)"
+                    title="结束进程" :aria-label="`结束 ${s.title || '未命名会话'}`" @click="killSession(s)"
                   >
                     <template #icon><n-icon :component="StopOutline" /></template>
                   </n-button>
                   <n-popconfirm @positive-click="deleteSession(s)">
                     <template #trigger>
-                      <n-button size="tiny" quaternary type="error" title="删除会话">
+                      <n-button size="tiny" quaternary type="error" title="删除会话" :aria-label="`删除 ${s.title || '未命名会话'}`">
                         <template #icon><n-icon :component="TrashOutline" /></template>
                       </n-button>
                     </template>
@@ -1829,16 +1852,20 @@ onBeforeUnmount(() => {
     <!-- ---- 聊天视图 ---- -->
     <div v-if="selected" class="chat-col">
       <div class="chat-head">
-        <button type="button" class="chat-back" title="返回列表" @click="backToList">‹</button>
+        <button type="button" class="chat-back" title="返回列表" aria-label="返回列表" @click="backToList">
+          <n-icon :component="ArrowBackOutline" :size="18" />
+        </button>
         <div class="chat-title">
           <div class="chat-name">{{ selected.title || selected.workspace }}</div>
           <!-- 回合状态/模型挪到输入框上方的 StatusBar,聊天头只留标题 -->
           <div class="chat-sub"><span>{{ selected.workspace }}</span></div>
         </div>
-        <button type="button" class="chat-settings" title="会话设置" @click="openSettings">⚙</button>
+        <button type="button" class="chat-settings" title="会话设置" aria-label="会话设置" @click="openSettings">
+          <n-icon :component="SettingsOutline" :size="18" />
+        </button>
         <!-- 浮标脱离时间线文档流,始终悬在标题栏下方,不随历史消息滚动。 -->
         <button v-if="newMsgCount" type="button" class="new-msg-pill" @click="jumpToBottom">
-          有 {{ newMsgCount }} 条新消息 ↓
+          有 {{ newMsgCount }} 条新消息 <n-icon :component="ArrowDownOutline" :size="16" />
         </button>
       </div>
 
@@ -1851,11 +1878,11 @@ onBeforeUnmount(() => {
         <summary>
           <span class="task-panel-title">任务清单</span>
           <span class="task-panel-count">{{ taskDone }}/{{ sessionTasks.length }}</span>
-          <span class="task-panel-chev">▾</span>
+          <n-icon class="task-panel-chev" :component="ChevronForwardOutline" :size="16" aria-hidden="true" />
         </summary>
         <div class="task-panel-body">
           <div v-for="t in sessionTasks" :key="t.id" class="task-item" :class="t.status">
-            <span class="task-mark">{{ t.status === 'completed' ? '☑' : t.status === 'in_progress' ? '◉' : '☐' }}</span>
+            <n-icon class="task-mark" :component="t.status === 'completed' ? CheckmarkCircleOutline : t.status === 'in_progress' ? RadioButtonOnOutline : EllipseOutline" :size="16" aria-hidden="true" />
             <span class="task-text">{{ t.subject }}</span>
           </div>
         </div>
@@ -1885,7 +1912,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-else-if="c.kind === 'assistant'" class="agent-plain agent-md-body" v-html="renderAgentMarkdown(c.text || '', selectedId || undefined)" />
           <details v-else-if="c.kind === 'reasoning'" class="reasoning">
-            <summary>思考过程{{ c.thinkMs != null ? ` · ${fmtThink(c.thinkMs)}` : '' }}</summary>
+            <summary><n-icon :component="ChevronForwardOutline" :size="16" aria-hidden="true" /><span>思考过程{{ c.thinkMs != null ? ` · ${fmtThink(c.thinkMs)}` : '' }}</span></summary>
             <div class="reasoning-body agent-md-body" v-html="renderAgentMarkdown(c.text || '', selectedId || undefined)" />
           </details>
           <ToolGroupCard v-else-if="c.kind === 'toolgroup' && c.groupCalls" :calls="c.groupCalls" @detail="detailCall = $event" />
@@ -1908,20 +1935,26 @@ onBeforeUnmount(() => {
             @answer="(answers) => answerAsk(c.ask!.reqId, answers)"
           />
           <div v-else-if="c.kind === 'error'" class="bubble error">{{ c.text }}</div>
-          <div v-else-if="c.kind === 'system' && c.compaction" class="sysline" :class="{ 'sysline-failed': c.compaction.failed }">📦 {{ compactionText(c.compaction) }}</div>
+          <div v-else-if="c.kind === 'system' && c.compaction" class="sysline" :class="{ 'sysline-failed': c.compaction.failed }">
+            <n-icon :component="ArchiveOutline" :size="16" aria-hidden="true" />
+            <span>{{ compactionText(c.compaction) }}</span>
+          </div>
           <!-- 后台通知卡:头部图标+标签,正文 markdown 渲染,Monitor 的 event 是原始日志行走等宽 pre -->
           <div v-else-if="c.kind === 'system' && c.sysinfo?.type === 'task_notification'" class="notify-card" :class="{ 'notify-failed': c.sysinfo.status === 'failed' }">
-            <div class="notify-head">{{ sysinfoIcon(c.sysinfo) }} {{ notifyLabel(c.sysinfo) }}</div>
+            <div class="notify-head"><n-icon :component="sysinfoIcon(c.sysinfo)" :size="16" aria-hidden="true" />{{ notifyLabel(c.sysinfo) }}</div>
             <div v-if="notifySummary(c.sysinfo)" class="notify-body agent-md-body" v-html="renderAgentMarkdown(notifySummary(c.sysinfo), selectedId || undefined)" />
             <pre v-if="c.sysinfo.event" class="notify-event">{{ c.sysinfo.event }}</pre>
           </div>
-          <div v-else-if="c.kind === 'system' && c.sysinfo" class="sysline" :class="{ 'sysline-failed': c.sysinfo.type === 'api_error' && c.sysinfo.maxRetry && !c.sysinfo.retry && c.sysinfo.status !== 'retrying' }">{{ sysinfoIcon(c.sysinfo) }} {{ sysinfoText(c.sysinfo) }}</div>
+          <div v-else-if="c.kind === 'system' && c.sysinfo" class="sysline" :class="{ 'sysline-failed': c.sysinfo.type === 'api_error' && c.sysinfo.maxRetry && !c.sysinfo.retry && c.sysinfo.status !== 'retrying' }">
+            <n-icon :component="sysinfoIcon(c.sysinfo)" :size="16" aria-hidden="true" />
+            <span>{{ sysinfoText(c.sysinfo) }}</span>
+          </div>
         </div>
         <!-- 流式直播区:正在生成的思考与正文(瞬态,完整消息落库后清空换正式卡)。
              思考计时是本地秒表:首个增量起每秒跳,收尾即停(thinkMs 落在正式卡上) -->
         <div v-if="streamThink" class="chat-row reasoning">
           <details class="reasoning" open>
-            <summary>思考中 · {{ fmtThink(thinkElapsedMs) }}</summary>
+            <summary><n-icon :component="ChevronForwardOutline" :size="16" aria-hidden="true" /><span>思考中 · {{ fmtThink(thinkElapsedMs) }}</span></summary>
             <div class="reasoning-body agent-md-body" v-html="renderAgentMarkdown(streamThink, selectedId || undefined)" />
           </details>
         </div>
@@ -1935,7 +1968,7 @@ onBeforeUnmount(() => {
             <div class="pending-ops">
               <span v-if="pb.state === 'sending'" class="pending-tag"><span class="pending-spinner" />发送中</span>
               <template v-else>
-                <span class="pending-tag failed">⚠ 发送失败</span>
+                <span class="pending-tag failed"><n-icon :component="WarningOutline" :size="16" />发送失败</span>
                 <button type="button" class="pending-retry" @click="retrySend(pb.key)">重发</button>
                 <button type="button" class="pending-drop" @click="dropPending(pb.key)">丢弃</button>
               </template>
@@ -2175,7 +2208,7 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
-.agent-page { display: flex; gap: 14px; }
+.agent-page { display: flex; gap: 20px; line-height: 1.6; line-break: strict; }
 
 /* ---- 重连标识 ----
    顶部一条窄条,左右与页面留白对齐(桌面端左边要空出侧栏,--lr-page-pad-left
@@ -2206,45 +2239,99 @@ onBeforeUnmount(() => {
 }
 
 /* ---- 列表列 ---- */
-.list-col { flex: 1 1 320px; min-width: 0; }
-.agent-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.agent-head h2 { margin: 0; font-size: 20px; }
-.agent-head-ops { display: flex; gap: 8px; }
+.list-col { flex: 1 1 300px; min-width: 0; }
+.agent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.agent-heading { flex: 1 0 160px; min-width: 0; }
+.agent-head h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.agent-subtitle { margin: 4px 0 0; color: var(--lr-fg-muted); font-size: 12px; }
+.agent-head-ops { display: flex; flex: none; gap: 8px; margin-left: auto; }
+/* 顶部操作在窄列中自然换行，保留完整的点击区域。 */
+.agent-head-ops :deep(.n-button) {
+  --agent-head-bg: var(--lr-bg-elevated);
+  --agent-head-ink: var(--lr-fg-muted);
+  --agent-head-hover: color-mix(in srgb, var(--lr-fg) 6%, var(--lr-bg-elevated));
+  --agent-head-pressed: color-mix(in srgb, var(--lr-fg) 10%, var(--lr-bg-elevated));
+  --agent-head-line: var(--lr-border);
+  --n-color: var(--agent-head-bg) !important;
+  --n-color-hover: var(--agent-head-hover) !important;
+  --n-color-focus: var(--agent-head-bg) !important;
+  --n-color-pressed: var(--agent-head-pressed) !important;
+  --n-text-color: var(--agent-head-ink) !important;
+  --n-text-color-hover: var(--agent-head-ink) !important;
+  --n-text-color-focus: var(--agent-head-ink) !important;
+  --n-text-color-pressed: var(--agent-head-ink) !important;
+  --n-border: 1px solid var(--agent-head-line) !important;
+  --n-border-hover: 1px solid var(--agent-head-line) !important;
+  --n-border-focus: 1px solid var(--agent-head-line) !important;
+  --n-border-pressed: 1px solid var(--agent-head-line) !important;
+  --n-color-disabled: var(--lr-bg-elevated) !important;
+  --n-text-color-disabled: var(--lr-fg-muted) !important;
+  --n-border-disabled: 1px solid var(--lr-border) !important;
+  --n-border-radius: 8px !important;
+  --n-padding: 0 12px !important;
+  --n-icon-size: 18px !important;
+  height: 36px; min-height: 36px; font-size: 13px; font-weight: 500;
+  transition: color .15s ease-out, background-color .15s ease-out, opacity .15s ease-out;
+}
+.agent-head-ops :deep(.n-button--primary-type) {
+  --agent-head-bg: #2563eb;
+  --agent-head-ink: #fff;
+  --agent-head-hover: #1d4ed8;
+  --agent-head-pressed: #1e40af;
+  --agent-head-line: transparent;
+}
+.agent-head-ops :deep(.n-button--error-type) {
+  --agent-head-bg: color-mix(in srgb, var(--lr-danger) 7%, var(--lr-bg-elevated));
+  --agent-head-ink: var(--lr-danger);
+  --agent-head-hover: color-mix(in srgb, var(--lr-danger) 12%, var(--lr-bg-elevated));
+  --agent-head-pressed: color-mix(in srgb, var(--lr-danger) 18%, var(--lr-bg-elevated));
+  --agent-head-line: color-mix(in srgb, var(--lr-danger) 24%, var(--lr-border));
+}
+.agent-head-ops :deep(.n-button:focus-visible) { outline: 2px solid var(--lr-accent); outline-offset: 2px; }
+.agent-head:not(.selecting) .agent-head-ops :deep(.n-button) { width: 36px; padding: 0; }
+.agent-head-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-head-ops :deep(.n-button) { transition: none; }
+}
+.agent-head.selecting { flex-direction: column; align-items: stretch; }
+.agent-head.selecting .agent-heading { flex: auto; }
+.agent-head.selecting .agent-head-ops { flex-wrap: wrap; margin-left: 0; }
 .agent-empty { padding: 48px 0; }
-.sess-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.sess-list { display: flex; flex-direction: column; gap: 16px; }
 /* 工作区分组:整组包在一个容器里,会话是容器内的行(不再各自成卡,免得框套框) */
 .sess-group {
   display: flex; flex-direction: column;
   background: var(--lr-bg-elevated);
-  border: 1px solid rgba(127, 127, 127, .14);
-  border-radius: var(--lr-radius);
+  border: 1px solid var(--lr-border);
+  border-radius: 12px;
   overflow: hidden;
 }
 .sess-group-head {
-  display: flex; align-items: center; gap: 6px;
-  width: 100%; min-height: 34px; padding: 0 10px;
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; min-height: 44px; padding: 4px 12px;
   appearance: none; border: 0; background: transparent;
   font: inherit; text-align: left; cursor: pointer;
   color: var(--lr-fg-muted);
   -webkit-tap-highlight-color: transparent;
 }
 /* 展开时组头下面垫一条发丝线;整组只剩组头(收起)时不垫 */
-.sess-group-head:not(:last-child) { border-bottom: 1px solid rgba(127, 127, 127, .1); }
-.sess-chevron { flex: none; font-size: 10px; transition: transform .15s ease; }
+.sess-group-head:not(:last-child) { border-bottom: 1px solid var(--lr-border); }
+.sess-group-head > .n-icon { flex: none; }
+.sess-chevron { flex: none; transition: transform .15s cubic-bezier(.22, 1, .36, 1); }
 .sess-chevron.open { transform: rotate(90deg); }
 .sess-group-path {
   flex: 1; min-width: 0;
-  font-size: 11px; font-family: ui-monospace, monospace;
+  font-size: 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sess-count {
-  flex: none; padding: 0 6px;
-  font-size: 11px; line-height: 18px; border-radius: 999px;
-  background: rgba(127, 127, 127, .16);
+  flex: none; padding: 0 4px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
 }
 /* 分组底部的"加载更多":整行可点,34px 够手指;加载中半透明防连点 */
 .sess-more {
-  width: 100%; min-height: 34px;
+  width: 100%; min-height: 44px;
   appearance: none; border: 0; border-top: 1px solid rgba(127, 127, 127, .1);
   background: transparent; font: inherit; font-size: 12px; cursor: pointer;
   color: var(--lr-accent);
@@ -2253,11 +2340,11 @@ onBeforeUnmount(() => {
 .sess-more:disabled { opacity: .5; cursor: default; }
 /* 状态圆点:与聊天头同一套颜色/脉动语义 */
 .sess-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lr-ok); }
-.sess-dot.running { background: var(--lr-warn); animation: dot-pulse 1.2s ease-in-out infinite; }
+.sess-dot.running { background: var(--lr-accent); }
 .sess-dot.dead { background: var(--lr-fg-muted); }
 .sess-card { display: flex; align-items: stretch; gap: 4px; }
-.sess-card + .sess-card { border-top: 1px solid rgba(127, 127, 127, .1); }
-.sess-card.on { background: rgba(127, 127, 127, .1); box-shadow: inset 2px 0 0 var(--lr-accent); }
+.sess-card + .sess-card { border-top: 1px solid var(--lr-border); }
+.sess-card.on { background: color-mix(in srgb, var(--lr-accent) 4%, var(--lr-bg-elevated)); box-shadow: inset 2px 0 0 var(--lr-accent); }
 .sess-card.checked { background: rgba(127, 127, 127, .08); }
 /* 多选模式的复选框;行本身也可点(sess-main 共用 toggleSelect) */
 .sess-check {
@@ -2276,7 +2363,7 @@ onBeforeUnmount(() => {
   background: var(--lr-accent); border-color: var(--lr-accent);
 }
 .sess-main {
-  flex: 1; min-width: 0; padding: 10px 12px;
+  flex: 1; min-width: 0; padding: 16px 12px;
   appearance: none; border: 0; background: transparent;
   font: inherit; color: var(--lr-fg); text-align: left; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -2291,8 +2378,13 @@ onBeforeUnmount(() => {
   font-size: 12px; color: var(--lr-fg-muted);
 }
 .sess-app { flex: none; }
-.sess-time { flex: none; }
-.sess-ops { display: flex; align-items: center; padding-right: 10px; }
+.sess-time { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
+.sess-ops { display: flex; align-items: center; padding-right: 8px; }
+.sess-ops :deep(.n-button) { width: 32px; min-height: 36px; padding: 0; color: var(--lr-fg-muted); }
+.sess-ops :deep(.n-button:hover) { color: var(--lr-danger); }
+.sess-main:focus-visible, .sess-group-head:focus-visible, .chat-back:focus-visible, .chat-settings:focus-visible {
+  outline: 2px solid var(--lr-accent); outline-offset: -2px; border-radius: 4px;
+}
 
 /* ---- 聊天列 ---- */
 .chat-col {
@@ -2301,15 +2393,20 @@ onBeforeUnmount(() => {
   /* 高度由父容器给:桌面端 .agent-page 已钉在视口高上(见文末媒体查询),这里占满
      即可,不必再自己拿 dvh 减内边距算一遍 —— 那份算法只在页面不滚时才成立。 */
   height: 100%;
+  padding: 16px;
+  border: 1px solid var(--lr-border);
+  border-radius: 16px;
+  background: var(--lr-bg-elevated);
 }
 .chat-head {
   position: relative;
-  display: flex; align-items: center; gap: 10px;
-  padding-bottom: 10px; border-bottom: 1px solid rgba(127, 127, 127, .18);
+  display: flex; align-items: center; gap: 12px;
+  padding-bottom: 16px; border-bottom: 1px solid var(--lr-border);
 }
 .chat-back {
   appearance: none; border: 0; background: transparent; cursor: pointer;
-  font-size: 26px; line-height: 1; color: var(--lr-fg-muted);
+  align-items: center; justify-content: center;
+  font-size: 18px; line-height: 1; color: var(--lr-fg-muted);
   min-width: 36px; min-height: var(--lr-touch);
   -webkit-tap-highlight-color: transparent;
 }
@@ -2319,13 +2416,14 @@ onBeforeUnmount(() => {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chat-sub {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--lr-fg-muted); margin-top: 2px;
+  display: flex; align-items: center; gap: 8px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--lr-fg-muted); margin-top: 4px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* 回合状态/模型的展示挪到输入框上方 StatusBar,这两个样式不再需要 */
 .chat-settings {
   flex: none; min-width: 40px; min-height: var(--lr-touch);
+  display: flex; align-items: center; justify-content: center;
   appearance: none; border: 0; background: transparent; cursor: pointer;
   font-size: 17px; color: var(--lr-fg-muted);
   -webkit-tap-highlight-color: transparent;
@@ -2333,16 +2431,18 @@ onBeforeUnmount(() => {
 
 .chat-timeline {
   flex: 1; min-height: 0; overflow-y: auto;
-  padding: 12px 2px;
-  display: flex; flex-direction: column; gap: 10px;
+  padding: 20px 0;
+  display: flex; flex-direction: column; gap: 16px;
+  overscroll-behavior: contain;
 }
 /* 新消息浮标:以标题栏为锚点绝对定位,不占消息高度,滚动时始终可见。 */
 .new-msg-pill {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
   position: absolute; top: calc(100% + 8px); left: 50%; z-index: 5;
   transform: translateX(-50%); max-width: calc(100% - 16px);
   margin: 0;
   appearance: none; border: 0; border-radius: 16px;
-  padding: 5px 14px; min-height: 30px;
+  padding: 8px 12px; min-height: 32px;
   background: var(--lr-accent); color: #fff;
   font: inherit; font-size: 12px; font-weight: 500;
   cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, .25);
@@ -2352,13 +2452,13 @@ onBeforeUnmount(() => {
 .load-older { display: flex; justify-content: center; }
 
 /* 排队气泡:右对齐同用户消息,但降透明度 + 可撤回 */
-.queued-bubble { opacity: .75; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.queued-bubble { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .queued-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .queued-ops { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
-.queued-tag { font-size: 11px; color: rgba(255, 255, 255, .85); }
+.queued-tag { font-size: 12px; color: var(--lr-fg-muted); }
 .queued-cancel {
   appearance: none; border: 0; background: transparent; cursor: pointer;
-  font: inherit; font-size: 12px; color: #fff;
+  font: inherit; font-size: 12px; color: var(--lr-accent);
   min-height: 28px; padding: 0 4px;
   text-decoration: underline;
   -webkit-tap-highlight-color: transparent;
@@ -2370,7 +2470,7 @@ onBeforeUnmount(() => {
 .pending-ops { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .pending-tag {
   display: inline-flex; align-items: center; gap: 5px;
-  font-size: 11px; color: rgba(255, 255, 255, .85);
+  font-size: 12px; color: var(--lr-fg-muted);
 }
 .pending-bubble.failed { background: #fee2e2; } /* 浅红底,脱掉主色一眼可辨 */
 /* .bubble.user 的白字在浅红底上不可读,更高优先级把正文压回深色 */
@@ -2378,7 +2478,7 @@ onBeforeUnmount(() => {
 .pending-tag.failed { color: var(--lr-danger); font-weight: 600; }
 .pending-spinner {
   flex: none; width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, .4); border-top-color: #fff;
+  border: 2px solid var(--lr-border); border-top-color: var(--lr-accent);
   animation: pending-spin .8s linear infinite;
 }
 @keyframes pending-spin { to { transform: rotate(360deg); } }
@@ -2404,8 +2504,8 @@ onBeforeUnmount(() => {
 /* 顶部任务面板(hapi SessionStatusPanel 同款):钉在 header 下的折叠面板,
    永远显示最新任务快照;Task 套件/TodoWrite 的事件都汇进这里 */
 .task-panel {
-  flex: none; margin: 10px 12px 0;
-  border: 1px solid rgba(127, 127, 127, .18);
+  flex: none; margin: 12px 0 0;
+  border: 1px solid var(--lr-border);
   border-radius: var(--lr-radius);
   background: var(--lr-bg-elevated);
 }
@@ -2419,15 +2519,15 @@ onBeforeUnmount(() => {
 .task-panel summary::-webkit-details-marker { display: none; }
 .task-panel-title { flex: none; }
 .task-panel-count { flex: none; font-size: 11px; font-weight: 400; color: var(--lr-fg-muted); }
-.task-panel-chev { margin-left: auto; font-size: 10px; color: var(--lr-fg-muted); transition: transform .15s ease; }
-.task-panel[open] .task-panel-chev { transform: rotate(180deg); }
+.task-panel-chev { margin-left: auto; color: var(--lr-fg-muted); transition: transform .15s ease; }
+.task-panel[open] .task-panel-chev { transform: rotate(90deg); }
 .task-panel-body {
   display: flex; flex-direction: column; gap: 4px;
   padding: 6px 10px 10px;
   border-top: 1px solid rgba(127, 127, 127, .14);
   max-height: 40vh; overflow-y: auto;
 }
-.task-item { display: flex; align-items: baseline; gap: 6px; font-size: 13px; line-height: 1.5; }
+.task-item { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.6; }
 .task-mark { flex: none; font-size: 12px; }
 .task-item.completed .task-mark,
 .task-item.completed .task-text { color: var(--lr-ok); text-decoration: line-through; }
@@ -2439,12 +2539,13 @@ onBeforeUnmount(() => {
 
 .bubble {
   max-width: 86%;
-  padding: 8px 12px; border-radius: var(--lr-radius);
+  padding: 12px 16px; border-radius: 12px;
   font-size: 14px; line-height: 1.6;
   overflow-wrap: anywhere;
 }
 .bubble.user {
-  background: var(--lr-accent); color: #fff;
+  background: color-mix(in srgb, var(--lr-accent) 7%, var(--lr-bg-elevated)); color: var(--lr-fg);
+  border: 1px solid color-mix(in srgb, var(--lr-accent) 16%, var(--lr-border));
   border-bottom-right-radius: 4px;
   white-space: pre-wrap;
 }
@@ -2457,8 +2558,8 @@ onBeforeUnmount(() => {
 .copy-btn {
   margin-top: 4px;
   display: flex; align-items: center; justify-content: center; gap: 4px;
-  height: 30px; padding: 0 10px;
-  border: 1px solid rgba(127, 127, 127, .25); border-radius: 15px;
+  height: 32px; padding: 0 12px;
+  border: 1px solid var(--lr-border); border-radius: 8px;
   background: var(--lr-bg-elevated);
   color: var(--lr-fg-muted); font-size: 12px;
   cursor: pointer;
@@ -2484,12 +2585,13 @@ onBeforeUnmount(() => {
 
 /* 系统提示线:居中淡色一行(上下文压缩等),不占聊天气泡 */
 .sysline {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
   margin: 4px auto;
   width: fit-content;
   max-width: 92%;
   padding: 2px 8px;
   border-radius: var(--lr-radius);
-  background: rgba(127, 127, 127, .08);
+  background: transparent;
   color: var(--lr-fg-muted);
   font-size: 12px;
   text-align: center;
@@ -2498,6 +2600,7 @@ onBeforeUnmount(() => {
   background: rgba(220, 38, 38, .08);
   color: var(--lr-danger);
 }
+.sysline > .n-icon { flex: none; }
 /* 后台通知卡(task_notification):工具卡同款底,头部标签行 + markdown 正文 +
    Monitor 的等宽事件行;失败态描红。 */
 .notify-card {
@@ -2523,7 +2626,7 @@ onBeforeUnmount(() => {
   white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 30vh; overflow-y: auto;
 }
-.reasoning {
+details.reasoning {
   align-self: stretch;
   font-size: 12px; color: var(--lr-fg-muted);
   border-left: 2px solid rgba(127, 127, 127, .22);
@@ -2534,11 +2637,8 @@ onBeforeUnmount(() => {
   list-style: none; user-select: none; -webkit-tap-highlight-color: transparent;
 }
 .reasoning summary::-webkit-details-marker { display: none; }
-.reasoning summary::before {
-  content: '▸'; font-size: 10px; line-height: 1;
-  transition: transform .15s ease; opacity: .7;
-}
-.reasoning[open] summary::before { transform: rotate(90deg); }
+.reasoning summary > .n-icon { flex: none; transition: transform .15s cubic-bezier(.22, 1, .36, 1); }
+.reasoning[open] summary > .n-icon { transform: rotate(90deg); }
 .reasoning-body {
   /* 正文走 markdown(agent-md-body,非 scoped):容器不能留 pre-wrap ——
      markdown-it 输出的块标签之间带换行,pre-wrap 会把它们渲染成空行。
@@ -2547,13 +2647,14 @@ onBeforeUnmount(() => {
      不设 max-height:思考框自己不滚,由时间线统一跟底 —— 内层一旦有
      独立滚动条,新增内容都落在框的下沿外,外层高度不再变化,
      scrollBottom 的跟底逻辑就失灵了。 */
-  white-space: normal; font-size: 12px;
-  padding: 2px 0 6px; font-style: italic; opacity: .85;
+  white-space: normal; font-size: 13px; line-height: 1.6;
+  padding: 4px 0 8px;
 }
 
 /* ---- 表单 ---- */
-.form { display: flex; flex-direction: column; gap: 10px; }
-.form label { font-size: 12px; color: var(--lr-fg-muted); }
+.form { display: flex; flex-direction: column; gap: 8px; }
+.form label { margin-top: 12px; font-size: 13px; color: var(--lr-fg-muted); }
+.form label:first-child { margin-top: 0; }
 .form-static { font-size: 14px; }
 .model-input {
   height: var(--lr-touch); padding: 0 12px;
@@ -2567,17 +2668,18 @@ onBeforeUnmount(() => {
 /* 档位多时(pi 的思考强度有 7 档)整条会超出弹窗宽度,钉死 max-width 后让它自己
    横滑,别把右边几档顶出屏幕。chip 不收缩、不换行,保持原尺寸横向排开。 */
 .seg {
-  display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--lr-radius);
-  background: rgba(127, 127, 127, .12);
+  display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px;
+  background: var(--lr-bg); border: 1px solid var(--lr-border);
   max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
 }
 .seg-btn {
   appearance: none; border: 0; background: transparent; cursor: pointer;
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--lr-fg-muted);
-  height: 32px; padding: 0 16px; border-radius: calc(var(--lr-radius) - 4px);
+  font: inherit; font-size: 13px; font-weight: 500; color: var(--lr-fg-muted);
+  height: 36px; padding: 0 12px; border-radius: 8px;
   flex: none; white-space: nowrap;
 }
-.seg-btn.on { background: var(--lr-bg-elevated); color: var(--lr-accent); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+.seg-btn.on { background: var(--lr-bg-elevated); color: var(--lr-accent); }
+.seg-btn:focus-visible { outline: 2px solid var(--lr-accent); outline-offset: -2px; }
 .cleanup-auto { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cleanup-auto-label { font-size: 14px; }
 .cleanup-preview {
@@ -2586,7 +2688,17 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-.agent-modal { width: min(520px, calc(100vw - 24px)); }
+:global(.n-card.n-modal.agent-modal) { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: hidden; border-radius: 16px; background: var(--lr-bg-elevated); color: var(--lr-fg); }
+:global(.n-card.n-modal.agent-modal > .n-card-header) { flex: none; padding: 20px; }
+:global(.n-card.n-modal.agent-modal > .n-card-content) { padding: 0 20px 20px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+:global(.n-card.n-modal.agent-modal > .n-card__footer) { flex: none; padding: 16px 20px; border-top: 1px solid var(--lr-border); }
+:global(.agent-modal .n-button--primary-type:not(.n-button--secondary):not(.n-button--disabled)) { color: #fff; }
+@media (pointer: coarse) {
+  .agent-head-ops :deep(.n-button) { height: 44px; min-height: 44px; }
+  .agent-head:not(.selecting) .agent-head-ops :deep(.n-button) { width: 44px; }
+  .sess-ops :deep(.n-button) { min-height: 44px; }
+  .seg-btn { min-height: 44px; }
+}
 
 /* ---- 移动端:列表与聊天互斥,打开聊天即全屏 ---- */
 @media (max-width: 767px) {
@@ -2606,6 +2718,9 @@ onBeforeUnmount(() => {
     flex: 1; min-width: 0;
     height: auto; /* 覆盖基础规则的 dvh 计算,跟随覆盖层拉伸 */
     padding-bottom: env(safe-area-inset-bottom);
+    padding-top: 0; padding-left: 0; padding-right: 0;
+    border: 0; border-radius: 0;
+    background: transparent;
   }
   .chat-back { display: flex; }
 }
@@ -2621,5 +2736,6 @@ onBeforeUnmount(() => {
     overflow: hidden;
   }
   .list-col { overflow-y: auto; }
+  .agent-page.chat-open .list-col { flex: 0 0 clamp(240px, 26vw, 320px); }
 }
 </style>
