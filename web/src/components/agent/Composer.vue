@@ -101,7 +101,7 @@ const slashMatches = computed(() => {
   const word = text.value.split(/\s/)[0]!.toLowerCase()
   return commands.value.filter((c) => c.name.startsWith(word))
 })
-const skillWord = computed(() => text.value.split(/\s/).at(-1) || '')
+const skillWord = computed(() => text.value.split(/\s/).pop() || '')
 const skillOpen = computed(() => skillWord.value.startsWith('$') && !props.disabled && !locked.value)
 const skillMatches = computed(() => {
   if (!skillOpen.value) return []

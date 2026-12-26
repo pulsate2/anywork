@@ -1,4 +1,4 @@
-// Package backup 实现 WebDAV 目录备份(里程碑 6)。
+// Package backup 实现 WebDAV 和 S3 兼容存储的目录备份。
 package backup
 
 import (

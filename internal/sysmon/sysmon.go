@@ -82,6 +82,7 @@ type Disk struct {
 // Process 一个进程的占用情况。CPU 是占整机的百分比(多核已平摊),与 Info.CPU.Percent
 // 同一把尺子 —— 任务管理器里两个数字并排显示,不能一个按核算一个按整机算。
 type Process struct {
+	Partial bool    `json:"partial,omitempty"`
 	PID     int     `json:"pid"`
 	PPID    int     `json:"ppid"`
 	Name    string  `json:"name"`
@@ -97,6 +98,8 @@ type Process struct {
 // Snapshot 一次采样结果。Info 内联展开,所以 JSON 顶层就是 cpu/memory/swap/disk。
 type Snapshot struct {
 	Info
+	Port         *PortLookup `json:"port,omitempty"`
+	PortFiltered bool        `json:"portFiltered,omitempty"`
 	// SampleMs 这批百分比是用多长的时间窗算出来的。
 	SampleMs int64 `json:"sampleMs"`
 	// ProcSupported 本平台是否支持进程列表。
@@ -160,6 +163,10 @@ type rawProc struct {
 // Snapshot 采一次。procLimit<=0 表示不需要进程列表(首页只要概览卡)。
 // sortBy: "mem" 按内存,其余按 CPU。
 func (m *Monitor) Snapshot(procLimit int, sortBy string) Snapshot {
+	return m.snapshot(procLimit, sortBy, nil)
+}
+
+func (m *Monitor) snapshot(procLimit int, sortBy string, pids map[int]bool) Snapshot {
 	if procLimit > maxProcs {
 		procLimit = maxProcs
 	}
@@ -194,7 +201,7 @@ func (m *Monitor) Snapshot(procLimit int, sortBy string) Snapshot {
 		Processes:     []Process{},
 	}
 	if procLimit > 0 && procSupported {
-		snap.Processes = buildProcs(prev, cur, snap.Memory.TotalMB, procLimit, sortBy)
+		snap.Processes = buildProcs(prev, cur, snap.Memory.TotalMB, procLimit, sortBy, pids)
 	}
 	return snap
 }
@@ -226,7 +233,7 @@ func cpuPercent(prev, cur cpuTimes) float64 {
 
 // buildProcs 把两次采样合成进程占用列表,排序后裁剪,只对留下来的几条补全
 // 命令行/用户名(那部分要额外读文件,对上千个进程做一遍是纯浪费)。
-func buildProcs(prev, cur sample, totalMB uint64, limit int, sortBy string) []Process {
+func buildProcs(prev, cur sample, totalMB uint64, limit int, sortBy string, pids map[int]bool) []Process {
 	// 上一次的 ticks 按 pid 索引。start 一并比对:pid 会被复用,拿旧进程的 ticks
 	// 去减新进程的,能算出一个巨大的负数或正数。
 	before := make(map[int]rawProc, len(prev.procs))
@@ -240,6 +247,9 @@ func buildProcs(prev, cur sample, totalMB uint64, limit int, sortBy string) []Pr
 
 	out := make([]Process, 0, len(cur.procs))
 	for _, p := range cur.procs {
+		if pids != nil && !pids[p.pid] {
+			continue
+		}
 		proc := Process{
 			PID:     p.pid,
 			PPID:    p.ppid,

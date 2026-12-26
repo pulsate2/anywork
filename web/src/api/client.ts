@@ -25,12 +25,13 @@ async function fail(res: Response, path: string): Promise<never> {
   throw new ApiError(res.status, msg)
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     credentials: 'same-origin',
+    signal,
   })
   if (!res.ok) await fail(res, path)
   if (res.status === 204) return undefined as T
@@ -63,13 +64,17 @@ export const api = {
     request<{ ok: boolean }>('PUT', `/api/workspaces/${id}`, { name }),
   deleteWorkspace: (id: string) => request<{ ok: boolean }>('DELETE', `/api/workspaces/${id}`),
   // procs 缺省 0 = 只要概览卡不要进程列表(首页概览用);sort=cpu|mem。
-  sysinfo: (opt?: { procs?: number; sort?: 'cpu' | 'mem' }) => {
+  sysinfo: (opt?: { procs?: number; sort?: 'cpu' | 'mem'; port?: number }, signal?: AbortSignal) => {
     const qs = new URLSearchParams()
     if (opt?.procs) qs.set('procs', String(opt.procs))
     if (opt?.sort) qs.set('sort', opt.sort)
+    if (opt?.port !== undefined) qs.set('port', String(opt.port))
     const q = qs.toString()
-    return request<SysInfo>('GET', `/api/sysinfo${q ? `?${q}` : ''}`)
+    return request<SysInfo>('GET', `/api/sysinfo${q ? `?${q}` : ''}`, undefined, signal)
   },
+  // 按服务器本地端口查找应用,独立于进程列表的排序与条数。
+  lookupPort: (port: number, signal?: AbortSignal) =>
+    request<PortLookup>('GET', `/api/sysinfo/port?port=${port}`, undefined, signal),
   // 结束一个进程。name 带上表里当前显示的名字,后端据此拒绝 pid 已被复用的情况;
   // force=true 走 SIGKILL(Windows 上无论如何都是强杀)。
   killProc: (pid: number, name: string, force: boolean) =>
@@ -196,6 +201,8 @@ export const api = {
   // ---- 备份 ----
   backupJobs: () => request<BackupJob[]>('GET', '/api/backup/jobs'),
   backupSave: (j: Partial<BackupJob>) => request<BackupJob>('POST', '/api/backup/job', j),
+  backupTestConnection: (j: Partial<BackupJob>, signal?: AbortSignal) =>
+    request<{ ok: boolean; message: string }>('POST', '/api/backup/test', j, signal),
   backupDelete: (id: string) => request<{ ok: boolean }>('DELETE', `/api/backup/job?id=${encodeURIComponent(id)}`),
   // force=true:内容未变化也强制出一份快照(默认跳过相同内容)。
   backupRun: (id: string, force?: boolean) => request<{ started: boolean }>('POST',
@@ -553,6 +560,7 @@ export const WORKSPACE_DIR_MISSING = 428
 
 // ProcInfo 一个进程的占用。cpu 是占整机的百分比(与 SysInfo.cpu.percent 同一把尺子)。
 export interface ProcInfo {
+  partial?: boolean
   pid: number
   ppid: number
   name: string
@@ -565,7 +573,28 @@ export interface ProcInfo {
   memPct: number
 }
 
+export interface PortBinding {
+  protocol: string
+  localAddress: string
+  remoteAddress: string
+  state: string
+  pid: number
+  name: string
+  cmd: string
+  user: string
+}
+
+export interface PortLookup {
+  source: string
+  limited?: boolean
+  port: number
+  bindings: PortBinding[]
+  warning?: string
+}
+
 export interface SysInfo {
+  port?: PortLookup
+  portFiltered?: boolean
   cpu: { load: number; cores: number; percent: number }
   memory: { totalMB: number; usedMB: number; freeMB: number; usedPct: number }
   // swap 交换区(Windows 上是页面文件)。没配 swap 时整体为 0。
@@ -741,10 +770,22 @@ export interface AiProviderList {
   providers: AiProvider[]
 }
 
+export interface BackupS3Config {
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  accessKeyId: string
+  secretAccessKey: string
+  sessionToken: string
+}
+
 export interface BackupJob {
   id: string
   name: string
   sourceDir: string
+  storageType: 'webdav' | 's3'
+  s3: BackupS3Config
   webdavUrl: string
   webdavUser: string
   webdavPass: string

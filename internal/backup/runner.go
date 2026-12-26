@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// remoteDirFor 快照在 WebDAV 上的存放目录。空 = 直接放在任务配置的那个地址下,
+// remoteDirFor 快照在远端存储上的存放目录。空 = 直接放在任务配置的那个地址下,
 // 不再套 <源目录名>/<任务ID>/ 两层。
 // 代价:多个任务指向同一目录时快照会混在一起(文件名带时间戳,同一秒才会互撞);
 // 反过来轮转/列表都只认自己命名的 backup-*.tar.gz,不会碰到别人的文件。
@@ -55,11 +55,11 @@ func computeFingerprint(sourceDir string, excludes []string, files []fileStamp) 
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// doBackup 流式打包 sourceDir 到 WebDAV(O(1) 内存),并写元数据。
+// doBackup 打包 sourceDir 并上传到远端存储,并写元数据。
 // force=false 且指纹与上次相同 → 跳过(skipped=true),零网络开销。
 func (m *Manager) doBackup(j *Job, force bool) (bool, error) {
-	if j.SourceDir == "" || j.WebDAVURL == "" {
-		return false, fmt.Errorf("来源目录或 WebDAV 地址为空")
+	if j.SourceDir == "" {
+		return false, fmt.Errorf("来源目录为空")
 	}
 	if !m.dirAllowed(j.SourceDir) {
 		return false, fmt.Errorf("来源目录超出根边界")
@@ -110,7 +110,10 @@ func (m *Manager) doBackup(j *Job, force bool) (bool, error) {
 
 	ts := time.Now().Format("20060102-150405")
 	remoteDir := remoteDirFor(j)
-	c := newWebdav(j.WebDAVURL, j.WebDAVUser, j.WebDAVPass)
+	c, err := newStorage(j.JobConfig)
+	if err != nil {
+		return false, err
+	}
 	if err := c.ensureDir(remoteDir); err != nil {
 		return false, err
 	}
@@ -219,9 +222,12 @@ func (m *Manager) RestoreLatest(id string) error {
 	if j == nil {
 		return fmt.Errorf("任务不存在")
 	}
-	c := newWebdav(j.WebDAVURL, j.WebDAVUser, j.WebDAVPass)
+	c, err := newStorage(j.JobConfig)
+	if err != nil {
+		return err
+	}
 	remoteDir := remoteDirFor(j)
-	entries, err := c.propfind(remoteDir)
+	entries, err := c.list(remoteDir)
 	if err != nil {
 		return err
 	}
@@ -260,7 +266,7 @@ func humanSize(n int64) string {
 }
 
 // restoreSnapshot 下载并解压覆盖到 sourceDir(校验 sha256)。
-func (m *Manager) restoreSnapshot(j *Job, c *webdavClient, href string) error {
+func (m *Manager) restoreSnapshot(j *Job, c remoteStorage, href string) error {
 	// 取元数据校验。顺带拿到原始体积:下载时限按它估,
 	// 否则大快照只能走 5 分钟底,慢线路上的恢复会被时限掐断。
 	metaPath := strings.TrimSuffix(href, ".tar.gz") + ".json"
@@ -315,8 +321,11 @@ func (m *Manager) Rotate(id string) error {
 	if j == nil || j.Retention <= 0 {
 		return nil
 	}
-	c := newWebdav(j.WebDAVURL, j.WebDAVUser, j.WebDAVPass)
-	entries, err := c.propfind(remoteDirFor(j))
+	c, err := newStorage(j.JobConfig)
+	if err != nil {
+		return err
+	}
+	entries, err := c.list(remoteDirFor(j))
 	if err != nil {
 		return err
 	}
@@ -344,7 +353,10 @@ func (m *Manager) RestoreSnapshot(id, snap string) error {
 	if j == nil {
 		return fmt.Errorf("任务不存在")
 	}
-	c := newWebdav(j.WebDAVURL, j.WebDAVUser, j.WebDAVPass)
+	c, err := newStorage(j.JobConfig)
+	if err != nil {
+		return err
+	}
 	// 规范化:只有文件名时补上远程目录前缀。
 	href := snap
 	if !strings.Contains(snap, "/") {

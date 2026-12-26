@@ -23,6 +23,8 @@ type JobConfig struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	SourceDir   string   `json:"sourceDir"`
+	StorageType string   `json:"storageType"`
+	S3          S3Config `json:"s3"`
 	WebDAVURL   string   `json:"webdavUrl"`
 	WebDAVUser  string   `json:"webdavUser"`
 	WebDAVPass  string   `json:"webdavPass"`
@@ -80,7 +82,8 @@ func New(db *sql.DB, root string) *Manager {
 func (m *Manager) load() {
 	rows, err := m.db.Query(
 		`SELECT id,name,source_dir,webdav_url,webdav_user,webdav_password,
-		        schedule_cron,excludes_json,retention,auto_restore,enabled,created_at,last_fp
+		        schedule_cron,excludes_json,retention,auto_restore,enabled,created_at,last_fp,
+		        storage_type,s3_config_json
 		 FROM backup_jobs`)
 	if err != nil {
 		return
@@ -88,15 +91,21 @@ func (m *Manager) load() {
 	defer rows.Close()
 	for rows.Next() {
 		var c JobConfig
-		var excl string
+		var excl, s3JSON string
 		var autoRestore, enabled int
 		var schedule, lastFP sql.NullString
 		if err := rows.Scan(&c.ID, &c.Name, &c.SourceDir, &c.WebDAVURL, &c.WebDAVUser,
-			&c.WebDAVPass, &schedule, &excl, &c.Retention, &autoRestore, &enabled, &c.CreatedAt, &lastFP); err != nil {
+			&c.WebDAVPass, &schedule, &excl, &c.Retention, &autoRestore, &enabled, &c.CreatedAt, &lastFP,
+			&c.StorageType, &s3JSON); err != nil {
 			continue
 		}
 		c.Schedule = schedule.String
 		json.Unmarshal([]byte(excl), &c.Excludes)
+		if err := json.Unmarshal([]byte(s3JSON), &c.S3); err != nil {
+			log.Printf("备份: 任务 %s 的 S3 配置无法解析: %v", c.ID, err)
+			continue
+		}
+		normalizeStorage(&c)
 		c.LastFP = lastFP.String
 		c.AutoRestore = autoRestore == 1
 		c.Enabled = enabled == 1
@@ -143,9 +152,15 @@ func (m *Manager) Get(id string) *Job {
 	return m.jobs[id]
 }
 
-// Save 新建或更新任务并落库。last_fp 是服务端指纹,更新时不动它:
-// 指纹输入包含 excludes 与文件清单,任一变化算出的指纹必然不同,不会误跳过。
+// Save 新建或更新任务并落库。更换存储目的地时重置指纹,保证首次上传。
 func (m *Manager) Save(c JobConfig) (*Job, error) {
+	normalizeStorage(&c)
+	if err := validateStorage(c); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.SourceDir) == "" {
+		return nil, fmt.Errorf("%w: 名称和源目录必填", ErrBadConfig)
+	}
 	c.Schedule = strings.TrimSpace(c.Schedule)
 	// 存进来就得是能跑的:否则任务被静默存下却永不触发,只有日志里能找到线索。
 	if c.Schedule != "" {
@@ -155,10 +170,24 @@ func (m *Manager) Save(c JobConfig) (*Job, error) {
 	}
 	if c.ID == "" {
 		c.ID = fmt.Sprintf("b-%d", time.Now().UnixNano())
-		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-		c.LastFP = "" // 新任务从零指纹开始
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	c.LastFP = "" // 指纹不可由客户端设置。
+	if old := m.jobs[c.ID]; old != nil {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		if old.Running || old.Restoring {
+			return nil, fmt.Errorf("%w: 备份或恢复期间不能修改任务", ErrBusy)
+		}
+		c.CreatedAt = old.CreatedAt
+		if sameDestination(old.JobConfig, c) {
+			c.LastFP = old.LastFP
+		}
 	}
 	excl, _ := json.Marshal(c.Excludes)
+	s3JSON, _ := json.Marshal(c.S3)
 	auto := 0
 	if c.AutoRestore {
 		auto = 1
@@ -169,28 +198,22 @@ func (m *Manager) Save(c JobConfig) (*Job, error) {
 	}
 	_, err := m.db.Exec(`
 		INSERT INTO backup_jobs(id,name,source_dir,webdav_url,webdav_user,webdav_password,
-			schedule_cron,excludes_json,retention,auto_restore,enabled,created_at,last_fp)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+			schedule_cron,excludes_json,retention,auto_restore,enabled,created_at,last_fp,
+			storage_type,s3_config_json)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, source_dir=excluded.source_dir, webdav_url=excluded.webdav_url,
 			webdav_user=excluded.webdav_user, webdav_password=excluded.webdav_password,
 			schedule_cron=excluded.schedule_cron, excludes_json=excluded.excludes_json,
-			retention=excluded.retention, auto_restore=excluded.auto_restore, enabled=excluded.enabled`,
+			retention=excluded.retention, auto_restore=excluded.auto_restore, enabled=excluded.enabled,
+			storage_type=excluded.storage_type, s3_config_json=excluded.s3_config_json, last_fp=excluded.last_fp`,
 		c.ID, c.Name, c.SourceDir, c.WebDAVURL, c.WebDAVUser, c.WebDAVPass,
-		c.Schedule, string(excl), c.Retention, auto, en, c.CreatedAt, c.LastFP)
+		c.Schedule, string(excl), c.Retention, auto, en, c.CreatedAt, c.LastFP, c.StorageType, string(s3JSON))
 	if err != nil {
 		return nil, err
 	}
 	j := m.jobFromConfig(c)
-	m.mu.Lock()
-	// 更新时从旧任务回填指纹(INSERT 值里只有新建才有意义)。
-	if old := m.jobs[c.ID]; old != nil {
-		old.mu.Lock()
-		j.LastFP = old.LastFP
-		old.mu.Unlock()
-	}
 	m.jobs[j.ID] = j
-	m.mu.Unlock()
 	return j, nil
 }
 

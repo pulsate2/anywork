@@ -22,7 +22,6 @@ type webdavClient struct {
 }
 
 func newWebdav(base, user, pass string) *webdavClient {
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	c := &webdavClient{
 		base: strings.TrimRight(base, "/"),
 		user: user, pass: pass,
@@ -34,19 +33,24 @@ func newWebdav(base, user, pass string) *webdavClient {
 		// 单个请求的整体时限由 ctxOp/bodyTimeout 按体量给
 		// (ResponseHeaderTimeout 也不设:它是"body 发完之后等响应头"的固定值,
 		//  而大文件传完后服务端自己算哈希也可能算上一两分钟)。
-		client: &http.Client{Transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           dialer.DialContext,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 5 * time.Second,
-			IdleConnTimeout:       90 * time.Second,
-		}},
+		client: newStorageHTTPClient(),
 	}
 	// 服务器返回的 href 可能带上 base 的路径前缀,先记下来备 rel() 剥离。
 	if u, err := url.Parse(c.base); err == nil {
 		c.basePath = strings.TrimSuffix(u.Path, "/")
 	}
 	return c
+}
+
+func newStorageHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Client{Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	}}
 }
 
 // ctxOp 元数据类请求(PROPFIND/MKCOL/DELETE)的时限。这类请求体量小,
@@ -113,22 +117,25 @@ func (c *webdavClient) ensureDir(path string) error {
 	return nil
 }
 
-// propfind 列出目录条目,返回文件名→字节大小。
-type davEntry struct {
-	Href  string `xml:"href"`
-	Size  int64  `xml:"propstat>prop>getcontentlength"`
-	IsDir bool   `xml:"propstat>prop>resourcetype>collection"`
+// list 通过 PROPFIND 列出目录条目。
+func (c *webdavClient) list(dir string) ([]remoteEntry, error) {
+	ctx, cancel := ctxOp()
+	defer cancel()
+	return c.listContext(ctx, dir)
 }
 
-func (c *webdavClient) propfind(dir string) ([]davEntry, error) {
+func (c *webdavClient) testConnection(ctx context.Context) error {
+	_, err := c.listContext(ctx, "")
+	return err
+}
+
+func (c *webdavClient) listContext(ctx context.Context, dir string) ([]remoteEntry, error) {
 	// 集合路径必须以 / 结尾:否则部分服务器回 301,而 Go 会把重定向后的
 	// 方法降级成 GET,拿回来的是 HTML 目录页,解析必失败 → 快照列表永远空。
 	target := c.base + "/"
 	if rel := strings.Trim(dir, "/"); rel != "" {
 		target = c.base + "/" + rel + "/"
 	}
-	ctx, cancel := ctxOp()
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "PROPFIND", target, nil)
 	if err != nil {
 		return nil, err
@@ -143,7 +150,10 @@ func (c *webdavClient) propfind(dir string) ([]davEntry, error) {
 	if resp.StatusCode != 207 && resp.StatusCode != 200 {
 		return nil, fmt.Errorf("PROPFIND %s: %s", dir, resp.Status)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	// resourcetype 用指针判存在,不能用 bool:真实服务器写的是空元素
 	// <D:collection/>,而 bool 字段按元素文本解析,空文本恒为 false ——
 	// 那样集合会被当成文件混进快照列表。
@@ -161,9 +171,9 @@ func (c *webdavClient) propfind(dir string) ([]davEntry, error) {
 	if err := xml.Unmarshal(body, &ms); err != nil {
 		return nil, err
 	}
-	entries := []davEntry{}
+	entries := []remoteEntry{}
 	for _, r := range ms.Responses {
-		e := davEntry{Href: r.Href}
+		e := remoteEntry{Href: r.Href}
 		for _, p := range r.Prop {
 			e.IsDir = e.IsDir || p.ResType.Collection != nil
 			fmt.Sscanf(p.Size, "%d", &e.Size)

@@ -335,6 +335,7 @@ func (a *App) routes() http.Handler {
 		// 备份(里程碑 6)。
 		pr.Get("/api/backup/jobs", a.backup.List)
 		pr.Post("/api/backup/job", a.backup.Save)
+		pr.Post("/api/backup/test", a.backup.TestConnection)
 		pr.Delete("/api/backup/job", a.backup.Delete)
 		pr.Post("/api/backup/run", a.backup.Run)
 		pr.Get("/api/backup/snapshots", a.backup.Snapshots)
@@ -349,6 +350,7 @@ func (a *App) routes() http.Handler {
 
 		// 系统信息(采集只读,低成本);结束进程是写操作,只读模式下被 sysmon 拒掉。
 		pr.Get("/api/sysinfo", a.handleSysInfo)
+		pr.Get("/api/sysinfo/port", a.handlePortLookup)
 		pr.Post("/api/sysinfo/kill", a.handleKillProc)
 
 		// Agent 会话远控(DESIGN-AGENT.md):REST 操作 + WS 单向推送。
@@ -691,7 +693,53 @@ func (a *App) handleTermLimits(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleSysInfo(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("procs"))
+	if q.Has("port") {
+		port, err := strconv.Atoi(q.Get("port"))
+		if err != nil || port < 1 || port > 65535 {
+			http.Error(w, sysmon.ErrBadPort.Error(), http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		result, err := a.sysmon.SnapshotForPort(ctx, port, limit, q.Get("sort"))
+		if err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, sysmon.ErrPortUnsupported) {
+				code = http.StatusNotImplemented
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				code = http.StatusGatewayTimeout
+			}
+			http.Error(w, err.Error(), code)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	writeJSON(w, http.StatusOK, a.sysmon.Snapshot(limit, q.Get("sort")))
+}
+
+func (a *App) handlePortLookup(w http.ResponseWriter, r *http.Request) {
+	port, err := strconv.Atoi(r.URL.Query().Get("port"))
+	if err != nil || port < 1 || port > 65535 {
+		http.Error(w, sysmon.ErrBadPort.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	result, err := a.sysmon.LookupPort(ctx, port)
+	if err != nil {
+		code := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, sysmon.ErrPortUnsupported):
+			code = http.StatusNotImplemented
+		case errors.Is(err, context.DeadlineExceeded):
+			code = http.StatusGatewayTimeout
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // handleKillProc 结束进程表里的一条。name 是前端把当前显示的名字带回来做的护栏

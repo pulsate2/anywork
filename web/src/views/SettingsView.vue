@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 设置:系统信息(含任务管理器式进程列表)+ 备份(WebDAV)任务管理。
+// 设置:系统信息(含任务管理器式进程列表)+ 备份(WebDAV / S3)任务管理。
 import { ref, onMounted, onUnmounted, computed, watch, h } from 'vue'
 import { NButton, NInput, NInputNumber, NList, NListItem, NEmpty, NSpin, NModal,
   NTag, NPopconfirm, useMessage, useDialog, NTabs, NTabPane, NSwitch, NSlider, NSelect,
   NTooltip } from 'naive-ui'
-import { api, type SysInfo, type ProcInfo, type BackupJob, type BackupSnapshot, type PushStatus } from '@/api/client'
+import { api, type SysInfo, type ProcInfo, type BackupJob, type BackupS3Config, type BackupSnapshot, type PushStatus } from '@/api/client'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { snapTime, snapRel } from '@/utils/snapshot'
 import DirTreePicker from '@/components/DirTreePicker.vue'
@@ -84,14 +84,35 @@ const procLimit = ref(Number(localStorage.getItem(SYS_KEY + 'limit')) || 20)
 const sysInterval = ref(Number(localStorage.getItem(SYS_KEY + 'interval')) || 2000)
 const sysAuto = ref(localStorage.getItem(SYS_KEY + 'auto') !== '0')
 const sysErr = ref('')
+const sysLoading = ref(false)
+const portSearchOpen = ref(false)
+const portInput = ref('')
+const activePort = ref<number | null>(null)
+const portInputError = ref('')
+const portInfo = computed(() => activePort.value !== null && sys.value?.port?.port === activePort.value ? sys.value.port : undefined)
+const portResultsCurrent = computed(() => activePort.value === null ? !sys.value?.port : !!portInfo.value)
+const unknownPortBindings = computed(() => portInfo.value?.bindings.filter(b => b.pid <= 0) ?? [])
+const portBindingsByPID = computed(() => {
+  const grouped = new Map<number, string[]>()
+  for (const b of portInfo.value?.bindings ?? []) {
+    if (b.pid <= 0) continue
+    const list = grouped.get(b.pid) ?? []
+    const text = `${b.protocol} ${b.localAddress} ${b.state}`
+    if (!list.includes(text)) list.push(text)
+    grouped.set(b.pid, list)
+  }
+  return grouped
+})
 // 后端没进程可报时 processes 是 null,兜底成数组免得模板里 .length 崩掉。
-const procs = computed(() => sys.value?.processes ?? [])
+const procs = computed(() => portResultsCurrent.value ? sys.value?.processes ?? [] : [])
 // killOpen 是"结束进程"确认气泡开在哪一行(pid),null = 没开。它同时是轮询的闸门,
 // 所以声明在这里而不是下面的结束进程小节:表格每两秒按占用重排一次,气泡开着时
 // 手指底下的行会换成别的进程 —— 对不可撤销的操作来说那是会杀错人的。
 const killOpen = ref<number | null>(null)
 // busy 是并发闸门:上一次还没回来就不再发,慢网络下不会堆成一串请求。
 let sysBusy = false
+let sysController: AbortController | undefined
+let sysDisposed = false
 let sysTimer: number | null = null
 // killTimer 是结束进程后那次补刷。存起来是为了在离开页面时能取消掉:定时器里的
 // restartSys 会重新排下一次轮询,组件都卸载了还在打接口。
@@ -113,16 +134,56 @@ function fmtMB(n: number): string {
 
 async function pullSys(withProcs = true) {
   if (sysBusy) return
+  const request = new AbortController()
+  sysController = request
   sysBusy = true
+  sysLoading.value = true
   try {
-    sys.value = await api.sysinfo({ procs: withProcs ? procLimit.value : 0, sort: procSort.value })
-    sysErr.value = ''
+    const next = await api.sysinfo({ procs: withProcs ? procLimit.value : 0, sort: procSort.value,
+      port: withProcs ? activePort.value ?? undefined : undefined }, request.signal)
+    if (sysController === request) { sys.value = next; sysErr.value = '' }
   } catch (e: any) {
-    sysErr.value = e?.message || '采集失败'
+    if (sysController === request && !request.signal.aborted) sysErr.value = e?.message || '采集失败'
   } finally {
-    sysBusy = false
+    if (sysController === request) {
+      sysBusy = false
+      sysLoading.value = false
+      sysController = undefined
+    }
   }
 }
+
+function cancelSysRequest() {
+  sysController?.abort()
+  sysController = undefined
+  sysBusy = false
+  sysLoading.value = false
+}
+
+function applyPortFilter() {
+  const text = portInput.value.trim()
+  if (!/^\d{1,5}$/.test(text) || Number(text) < 1 || Number(text) > 65535) {
+    portInputError.value = '请输入 1–65535 的整数端口号'
+    return
+  }
+  portInputError.value = ''
+  activePort.value = Number(text)
+  killOpen.value = null
+  restartSys()
+}
+
+function clearPortFilter() {
+  activePort.value = null
+  portInput.value = ''
+  portInputError.value = ''
+  killOpen.value = null
+  restartSys()
+}
+
+watch(portInput, value => {
+  portInputError.value = ''
+  if (!value.trim() && activePort.value !== null) clearPortFilter()
+}, { flush: 'sync' })
 
 function stopSys() {
   if (sysTimer !== null) { clearTimeout(sysTimer); sysTimer = null }
@@ -135,7 +196,7 @@ function scheduleSys() {
   if (tab.value !== 'sys' || !sysAuto.value || document.hidden) return
   // 结束进程的确认气泡开着时不排下一次:这个判断放在这里而不是只在打开时 stopSys(),
   // 因为打开的瞬间可能正有一次采集在途,它回来后会自己再排一次,把刚停下的轮询接上。
-  if (killOpen.value !== null) return
+  if (killOpen.value !== null || killing.value !== null) return
   sysTimer = window.setTimeout(async () => {
     await pullSys()
     scheduleSys()
@@ -144,13 +205,15 @@ function scheduleSys() {
 
 function restartSys() {
   stopSys()
-  if (tab.value !== 'sys') return
+  cancelSysRequest()
+  if (tab.value !== 'sys' || document.hidden || sysDisposed) return
+  if (killOpen.value !== null || killing.value !== null) return
   pullSys()
   scheduleSys()
 }
 
 function onVisibility() {
-  if (document.hidden) stopSys()
+  if (document.hidden) { stopSys(); cancelSysRequest() }
   else restartSys()
 }
 
@@ -170,8 +233,8 @@ const forceOnly = computed(() => !!sys.value?.killForceOnly)
 
 function killTip(p: ProcInfo): string {
   const who = `${p.name} (pid ${p.pid})`
-  if (forceOnly.value) return `强制结束 ${who}?进程没有保存或清理的机会。`
-  return `结束 ${who}?"结束"先发 SIGTERM 让它自己退出,"强制"直接抹掉。`
+  if (forceOnly.value) return `强制结束 ${who}？该进程的所有端口和连接都会受影响，进程没有保存或清理的机会。`
+  return `结束 ${who}？该进程的所有端口和连接都会受影响。"结束"先发 SIGTERM 让它自己退出，"强制"不会等待保存或清理。`
 }
 
 // onKillShow 只认自己那一行的关闭事件。点开 A 时,B 的"点到外面了"也会触发一次关闭,
@@ -180,6 +243,7 @@ function onKillShow(pid: number, show: boolean) {
   if (show) {
     killOpen.value = pid
     stopSys()
+    cancelSysRequest()
   } else if (killOpen.value === pid) {
     killOpen.value = null
     scheduleSys()
@@ -197,8 +261,9 @@ watch(procs, list => {
 })
 
 async function doKill(p: ProcInfo, force: boolean) {
-  onKillShow(p.pid, false)
+  if (killing.value !== null || !sys.value?.canKill || p.pid <= 1 || !p.name) return
   killing.value = p.pid
+  onKillShow(p.pid, false)
   try {
     // 把表里显示的名字一起传回去:从渲染到点击之间目标可能已经退出、pid 被复用,
     // 后端对不上名字就拒绝,免得杀错进程。
@@ -210,6 +275,7 @@ async function doKill(p: ProcInfo, force: boolean) {
   } finally {
     killing.value = null
   }
+  if (sysDisposed) return
   // SIGTERM 到进程真的消失之间有个清理窗口,立刻重取往往还能看到它;失败时也要刷,
   // 因为"进程不存在"这类报错本身就说明表是旧的。
   killTimer = window.setTimeout(() => { killTimer = null; restartSys() }, 400)
@@ -232,6 +298,21 @@ const editing = ref(false)
 const editId = ref('')
 const editName = ref('')
 const editSource = ref('')
+const editStorageType = ref<'webdav' | 's3'>('webdav')
+const storageOptions = [
+  { label: 'WebDAV', value: 'webdav' },
+  { label: 'S3 / Cloudflare R2', value: 's3' },
+]
+function emptyS3(): BackupS3Config {
+  return { endpoint: '', region: '', bucket: '', prefix: '', accessKeyId: '', secretAccessKey: '', sessionToken: '' }
+}
+const editS3 = ref<BackupS3Config>(emptyS3())
+
+function backupDestination(j: BackupJob): string {
+  if (j.storageType !== 's3') return j.webdavUrl
+  const prefix = j.s3.prefix.replace(/^\/+|\/+$/g, '')
+  return `s3://${j.s3.bucket}${prefix ? '/' + prefix : ''}`
+}
 const editUrl = ref('')
 const editUser = ref('')
 const editPass = ref('')
@@ -240,6 +321,43 @@ const editExcludes = ref('')
 const editRetention = ref(3)
 const editAutoRestore = ref(false)
 const editEnabled = ref(true)
+const testingConnection = ref(false)
+const connectionResult = ref<{ ok: boolean; text: string } | null>(null)
+let connectionController: AbortController | undefined
+const storageConfig = computed(() => ({
+  storageType: editStorageType.value,
+  s3: { ...editS3.value },
+  webdavUrl: editUrl.value,
+  webdavUser: editUser.value,
+  webdavPass: editPass.value,
+}))
+
+watch([storageConfig, editModal], () => {
+  connectionController?.abort()
+  connectionController = undefined
+  testingConnection.value = false
+  connectionResult.value = null
+})
+onUnmounted(() => connectionController?.abort())
+
+async function testConnection() {
+  if (testingConnection.value) return
+  const controller = new AbortController()
+  connectionController = controller
+  testingConnection.value = true
+  connectionResult.value = null
+  try {
+    const result = await api.backupTestConnection(storageConfig.value, controller.signal)
+    if (!controller.signal.aborted) connectionResult.value = { ok: result.ok, text: result.message }
+  } catch (e: any) {
+    if (!controller.signal.aborted) connectionResult.value = { ok: false, text: e?.message || '测试连接失败' }
+  } finally {
+    if (connectionController === controller) {
+      testingConnection.value = false
+      connectionController = undefined
+    }
+  }
+}
 
 // 来源目录必须落在服务端根目录内(后端 dirAllowed 会直接拒),所以提示和树都以 root 为界。
 // root 就是 "/" 时那句边界说明是废话,省掉。
@@ -364,6 +482,8 @@ function openCreate() {
   editId.value = ''
   editName.value = ''
   editSource.value = ''
+  editStorageType.value = 'webdav'
+  editS3.value = emptyS3()
   editUrl.value = ''
   editUser.value = ''
   editPass.value = ''
@@ -380,6 +500,8 @@ function openEdit(j: BackupJob) {
   editId.value = j.id
   editName.value = j.name
   editSource.value = j.sourceDir
+  editStorageType.value = j.storageType || 'webdav'
+  editS3.value = { ...emptyS3(), ...j.s3 }
   editUrl.value = j.webdavUrl
   editUser.value = j.webdavUser || ''
   editPass.value = j.webdavPass || ''
@@ -458,8 +580,14 @@ const cronTip = computed(() => {
 })
 
 async function save() {
-  if (!editName.value.trim() || !editSource.value.trim() || !editUrl.value.trim()) {
-    message.warning('名称、源目录、WebDAV 地址必填'); return
+  if (!editName.value.trim() || !editSource.value.trim()) {
+    message.warning('名称和源目录必填'); return
+  }
+  if (editStorageType.value === 'webdav' && !editUrl.value.trim()) {
+    message.warning('WebDAV 地址必填'); return
+  }
+  if (editStorageType.value === 's3' && (!editS3.value.bucket.trim() || !editS3.value.accessKeyId.trim() || !editS3.value.secretAccessKey.trim())) {
+    message.warning('S3 Bucket、Access Key ID 和 Secret Access Key 必填'); return
   }
   if (cronError(editSchedule.value)) {
     message.warning('定时表达式无效,请按提示修改'); return
@@ -469,9 +597,7 @@ async function save() {
       id: editId.value || undefined,
       name: editName.value,
       sourceDir: editSource.value,
-      webdavUrl: editUrl.value,
-      webdavUser: editUser.value,
-      webdavPass: editPass.value,
+      ...storageConfig.value,
       schedule: editSchedule.value,
       excludes: parseExcludes(editExcludes.value),
       retention: editRetention.value,
@@ -501,7 +627,7 @@ async function runJob(id: string, force = false) {
 function confirmRun(j: BackupJob) {
   const d = dialog.create({
     title: '立即备份',
-    content: `备份 ${j.sourceDir} 到 ${j.webdavUrl}。内容与上次相同会跳过上传;需要无论如何生成新快照,请用强制备份。`,
+    content: `备份 ${j.sourceDir} 到 ${backupDestination(j)}。内容与上次相同会跳过上传;需要无论如何生成新快照,请用强制备份。`,
     action: () => [
       h(NButton, { size: 'small', quaternary: true, onClick: () => d.destroy() }, { default: () => '取消' }),
       h(NButton, { size: 'small', type: 'primary', onClick: () => { d.destroy(); runJob(j.id) } }, { default: () => '备份' }),
@@ -590,6 +716,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  sysDisposed = true
+  cancelSysRequest()
   stopSys()
   closeCloudflareLogs()
   restoreTimers.forEach(t => clearTimeout(t))
@@ -606,7 +734,7 @@ onUnmounted(() => {
       <n-tab-pane name="backup" tab="备份">
         <div class="set-row">
           <n-button size="small" type="primary" @click="openCreate">新建备份任务</n-button>
-          <span class="hint">备份到 WebDAV(如坚果云/Nextcloud),支持定时与版本保留。</span>
+          <span class="hint">备份到 WebDAV、S3 或 Cloudflare R2,支持定时与版本保留。</span>
         </div>
 
         <n-spin :show="loadingJobs">
@@ -627,7 +755,7 @@ onUnmounted(() => {
                   </n-tag>
                 </div>
                 <div class="job-info">
-                  <div>{{ j.sourceDir }} → {{ j.webdavUrl }}</div>
+                  <div>{{ j.sourceDir }} → {{ backupDestination(j) }}</div>
                   <div v-if="j.schedule" class="job-meta">定时: {{ j.schedule }} · 保留: {{ j.retention }} 份</div>
                   <div v-else class="job-meta">手动 · 保留 {{ j.retention }} 份</div>
                   <div v-if="j.lastRun" class="job-meta">上次: {{ fmtTime(j.lastRun) }}<template v-if="j.progress"> · {{ j.progress }}</template></div>
@@ -726,16 +854,44 @@ onUnmounted(() => {
         <!-- 任务管理器:占用最高的进程 -->
         <div v-if="sys && !sys.procSupported" class="hint proc-note">当前平台不支持进程列表(仅 Linux / Windows 可用)。</div>
         <div v-else-if="sys" class="proc-pane">
-          <div class="sys-bar">
-            <span class="proc-title">进程</span>
-            <n-button size="tiny" :type="procSort === 'cpu' ? 'primary' : 'default'"
-              :quaternary="procSort !== 'cpu'" @click="procSort = 'cpu'">按 CPU</n-button>
-            <n-button size="tiny" :type="procSort === 'mem' ? 'primary' : 'default'"
-              :quaternary="procSort !== 'mem'" @click="procSort = 'mem'">按内存</n-button>
-            <n-select v-model:value="procLimit" :options="limitOptions" size="tiny" style="width:96px" />
-            <span class="sys-spacer" />
-            <span class="hint">共 {{ sys.procTotal }} 个</span>
+          <div class="proc-bar">
+            <div class="sys-bar proc-controls">
+              <span class="proc-title">进程</span>
+              <n-button size="tiny" :type="procSort === 'cpu' ? 'primary' : 'default'"
+                :quaternary="procSort !== 'cpu'" @click="procSort = 'cpu'">按 CPU</n-button>
+              <n-button size="tiny" :type="procSort === 'mem' ? 'primary' : 'default'"
+                :quaternary="procSort !== 'mem'" @click="procSort = 'mem'">按内存</n-button>
+              <n-select v-model:value="procLimit" :options="limitOptions" :disabled="!!portInfo && !!sys.portFiltered" size="tiny" style="width:96px" />
+              <span class="sys-spacer" />
+              <span class="hint">{{ portInfo && sys.portFiltered ? `端口 ${activePort} · ${procs.length} 个进程` : `共 ${sys.procTotal} 个` }}</span>
+            </div>
+            <n-button class="proc-search-toggle" size="tiny" quaternary :type="activePort !== null ? 'primary' : 'default'"
+              :aria-expanded="portSearchOpen" aria-controls="proc-port-search"
+              @click="portSearchOpen = !portSearchOpen">
+              筛选
+              <svg class="proc-filter-chevron" :class="{ 'is-open': portSearchOpen }" width="12" height="12"
+                viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"
+                  stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </n-button>
           </div>
+          <div v-show="portSearchOpen" id="proc-port-search">
+            <form class="proc-port-filter" @submit.prevent="applyPortFilter">
+              <n-input v-model:value="portInput" size="small" placeholder="按端口筛选进程，如 8080" clearable
+                :input-props="{ inputmode: 'numeric', 'aria-label': '按端口筛选进程' }" />
+              <n-button attr-type="submit" size="small" :loading="sysLoading && activePort !== null"
+                :disabled="killing !== null">查找</n-button>
+              <n-button v-if="activePort !== null" size="small" quaternary :disabled="killing !== null"
+                @click="clearPortFilter">显示全部</n-button>
+            </form>
+            <div v-if="portInputError" class="sys-err proc-port-note" role="alert">{{ portInputError }}</div>
+          </div>
+          <div v-if="portInfo?.warning" class="proc-port-note" role="status">{{ portInfo.warning }}</div>
+          <div v-if="portInfo && !sys.portFiltered" class="proc-port-note" role="status">
+            无法确定端口 {{ activePort }} 所属应用，下表保留当前可见进程供手动管理，并未按端口筛选。
+          </div>
+          <n-spin :show="sysLoading && !portResultsCurrent">
           <div class="proc-table" :class="{ 'has-act': sys.canKill }">
             <div class="proc-row proc-head">
               <span class="c-name">名称</span>
@@ -752,17 +908,22 @@ onUnmounted(() => {
               <n-tooltip trigger="click">
                 <template #trigger>
                   <span class="c-name">
-                    <b>{{ p.name }}</b>
+                    <b>{{ p.name || '应用信息不可用' }}</b>
+                    <em v-if="portInfo && portBindingsByPID.has(p.pid)" class="proc-port-summary">
+                      PID {{ p.pid }} · {{ portBindingsByPID.get(p.pid)?.join(' · ') }}
+                    </em>
                     <em>{{ p.cmd }}</em>
                   </span>
                 </template>
-                <div class="proc-cmd">{{ p.cmd }}</div>
+                <div class="proc-cmd">{{ p.cmd }}
+                  <div v-for="binding in portBindingsByPID.get(p.pid)" :key="binding">{{ binding }}</div>
+                </div>
               </n-tooltip>
               <span class="c-pid opt">{{ p.pid }}</span>
               <span class="c-user opt">{{ p.user || '-' }}</span>
               <span class="c-thr opt">{{ p.threads || '-' }}</span>
-              <span class="c-num" :class="{ hot: p.cpu >= 50 }">{{ p.cpu.toFixed(1) }}%</span>
-              <span class="c-num">{{ fmtMB(p.memMB) }}<i>{{ p.memPct.toFixed(1) }}%</i></span>
+              <span class="c-num" :class="{ hot: p.cpu >= 50 }">{{ p.partial ? '—' : `${p.cpu.toFixed(1)}%` }}</span>
+              <span class="c-num">{{ p.partial ? '—' : fmtMB(p.memMB) }}<i v-if="!p.partial">{{ p.memPct.toFixed(1) }}%</i></span>
               <!-- 结束进程不可撤销,所以必须先确认。强杀藏在确认框里当第二个按钮:
                    常规结束(SIGTERM)才是默认,免得手一抖就把别人的活儿掐断。
                    气泡开着期间轮询暂停,否则表格会在手指底下重排。 -->
@@ -771,7 +932,7 @@ onUnmounted(() => {
                   @update:show="(v: boolean) => onKillShow(p.pid, v)">
                   <template #trigger>
                     <n-button class="kill-btn" size="tiny" quaternary type="error"
-                      :loading="killing === p.pid" :disabled="killing !== null">结束</n-button>
+                      :loading="killing === p.pid" :disabled="killing !== null || p.pid <= 1 || !p.name">结束</n-button>
                   </template>
                   <template #action>
                     <n-button size="tiny" quaternary @click="onKillShow(p.pid, false)">取消</n-button>
@@ -784,8 +945,15 @@ onUnmounted(() => {
                 </n-popconfirm>
               </span>
             </div>
-            <n-empty v-if="!procs.length" description="暂无进程数据" style="padding:20px" />
+            <div v-for="(binding, index) in unknownPortBindings" :key="`unknown-${index}`" class="proc-row">
+              <span class="c-name"><b>应用信息不可用</b><em>{{ binding.protocol }} {{ binding.localAddress }} · {{ binding.state }}</em></span>
+              <span class="c-pid opt">未知</span><span class="c-user opt">—</span><span class="c-thr opt">—</span>
+              <span class="c-num">—</span><span class="c-num">—</span><span v-if="sys.canKill" class="c-act">—</span>
+            </div>
+            <n-empty v-if="!procs.length && !unknownPortBindings.length"
+              :description="sysLoading ? '正在查询…' : portInfo && sys.portFiltered ? `未发现端口 ${activePort} 对应的进程` : '暂无可见进程数据'" style="padding:20px" />
           </div>
+          </n-spin>
         </div>
       </n-tab-pane>
 
@@ -872,13 +1040,37 @@ onUnmounted(() => {
         <n-input v-model:value="editName" placeholder="如 网站数据" />
         <label>源目录(服务器绝对路径{{ srcNote }})</label>
         <dir-tree-picker v-model="editSource" :placeholder="srcPlaceholder" />
-        <label>WebDAV 地址</label>
-        <n-input v-model:value="editUrl" placeholder="https://dav.example.com/remote.php/dav/files/user/backup" />
-        <label>WebDAV 用户名 / 密码</label>
-        <div class="row2">
-          <n-input v-model:value="editUser" placeholder="用户名" />
-          <n-input v-model:value="editPass" type="password" placeholder="密码" />
-        </div>
+        <label>存储方式</label>
+        <n-select v-model:value="editStorageType" :options="storageOptions" />
+        <template v-if="editStorageType === 'webdav'">
+          <label>WebDAV 地址</label>
+          <n-input v-model:value="editUrl" placeholder="https://dav.example.com/remote.php/dav/files/user/backup" />
+          <label>WebDAV 用户名 / 密码</label>
+          <div class="row2">
+            <n-input v-model:value="editUser" placeholder="用户名" />
+            <n-input v-model:value="editPass" type="password" placeholder="密码" />
+          </div>
+        </template>
+        <template v-else>
+          <label>S3 Endpoint</label>
+          <n-input v-model:value="editS3.endpoint" placeholder="https://&lt;account-id&gt;.r2.cloudflarestorage.com" />
+          <div class="hint">R2 填写账户的 S3 API 地址,不含 Bucket;AWS S3 可留空。</div>
+          <label>Bucket / Region</label>
+          <div class="row2">
+            <n-input v-model:value="editS3.bucket" placeholder="Bucket 名称" />
+            <n-input v-model:value="editS3.region" placeholder="Region,如 auto / us-east-1" />
+          </div>
+          <div class="hint">留空时,自定义 Endpoint 使用 auto,AWS S3 使用 us-east-1。</div>
+          <label>对象前缀(可选)</label>
+          <n-input v-model:value="editS3.prefix" placeholder="如 backups/website;留空存入桶根目录" />
+          <div class="hint">每个任务建议使用独立前缀,避免快照及保留份数相互影响。</div>
+          <label>Access Key ID</label>
+          <n-input v-model:value="editS3.accessKeyId" placeholder="Access Key ID" />
+          <label>Secret Access Key</label>
+          <n-input v-model:value="editS3.secretAccessKey" type="password" placeholder="Secret Access Key" />
+          <label>Session Token(可选)</label>
+          <n-input v-model:value="editS3.sessionToken" type="password" placeholder="使用临时凭证时填写" />
+        </template>
         <label>Cron 定时(5 段:分 时 日 月 周;留空=仅手动,默认 0 2 * * * 每天 2 点)</label>
         <n-input v-model:value="editSchedule" placeholder="分 时 日 月 周" />
         <div class="hint" :class="{ 'hint-bad': cronTip.bad }">{{ cronTip.text }}</div>
@@ -892,8 +1084,16 @@ onUnmounted(() => {
         </div>
       </div>
       <template #footer>
-        <n-button @click="editModal = false">取消</n-button>
-        <n-button type="primary" @click="save">保存</n-button>
+        <div v-if="connectionResult" class="connection-result" :class="{ 'connection-error': !connectionResult.ok }" role="status">
+          {{ connectionResult.text }}
+        </div>
+        <div class="backup-edit-actions">
+          <n-button :loading="testingConnection" title="验证连接和列表权限" @click="testConnection">测试连接</n-button>
+          <div class="backup-save-actions">
+            <n-button @click="editModal = false">取消</n-button>
+            <n-button type="primary" @click="save">保存</n-button>
+          </div>
+        </div>
       </template>
     </n-modal>
   </div>
@@ -999,6 +1199,16 @@ h2 { font-size: 20px; margin: 0 0 8px; }
 .sys-err { color: #d03050; font-size: 12px; }
 .proc-note { display: block; margin-top: 14px; }
 .proc-pane { margin-top: 16px; }
+.proc-bar { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+.sys-bar.proc-controls { flex: 1; min-width: 0; margin-bottom: 0; }
+.proc-search-toggle { flex-shrink: 0; }
+.proc-filter-chevron { margin-left: 4px; flex-shrink: 0; transition: transform 0.15s ease; }
+.proc-filter-chevron.is-open { transform: rotate(180deg); }
+.proc-port-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.proc-port-filter .n-input { flex: 1; min-width: 140px; max-width: 320px; }
+.proc-port-note { margin: 8px 0; font-size: 12px; color: var(--lr-fg-muted); overflow-wrap: anywhere; }
+.proc-port-note.sys-err { color: #d03050; }
+.c-name em.proc-port-summary { color: var(--lr-fg); }
 .proc-title { font-size: 13px; font-weight: 600; }
 .proc-table { border: 1px solid var(--lr-border, #eee); border-radius: 8px; overflow: hidden; }
 .proc-row {
@@ -1048,6 +1258,10 @@ h2 { font-size: 20px; margin: 0 0 8px; }
 }
 .form { display: flex; flex-direction: column; gap: 8px; }
 .form label { font-size: 12px; color: var(--lr-fg-muted); }
+.backup-edit-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.backup-save-actions { display: flex; gap: 12px; }
+.connection-result { margin-bottom: 12px; color: var(--lr-success, #25815b); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.connection-error { color: var(--lr-danger); }
 .row2 { display: flex; gap: 8px; align-items: center; }
 .switch-row { display: flex; align-items: center; gap: 6px; }
 .push-pane { display: flex; flex-direction: column; gap: 10px; max-width: 480px; }

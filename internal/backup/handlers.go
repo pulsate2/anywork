@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Handlers 承载备份 HTTP 端点。
@@ -33,8 +35,8 @@ func (h *Handlers) Save(w http.ResponseWriter, r *http.Request) {
 	}
 	j, err := h.mgr.Save(c)
 	if err != nil {
-		// 定时表达式不合法是用户输入问题,不该报 500。
-		if errors.Is(err, ErrBadCron) {
+		// 定时表达式或存储配置不合法是用户输入问题。
+		if errors.Is(err, ErrBadCron) || errors.Is(err, ErrBadConfig) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -42,6 +44,31 @@ func (h *Handlers) Save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, j)
+}
+
+// TestConnection 验证草稿中的远端配置和列表权限,不保存任务或写入远端文件。
+func (h *Handlers) TestConnection(w http.ResponseWriter, r *http.Request) {
+	var config JobConfig
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&config); err != nil {
+		http.Error(w, "配置格式无效", http.StatusBadRequest)
+		return
+	}
+	c, err := newStorage(config)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := c.testConnection(ctx); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			http.Error(w, "测试连接超时,请检查服务地址和网络", http.StatusGatewayTimeout)
+		} else {
+			http.Error(w, "测试连接失败: "+err.Error(), http.StatusBadGateway)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "连接成功,列表权限正常"})
 }
 
 // Delete 删除任务。
@@ -76,15 +103,19 @@ func writeMgrErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// Snapshots 列远程快照历史(PROPFIND 实时)。
+// Snapshots 实时列出远程快照历史。
 func (h *Handlers) Snapshots(w http.ResponseWriter, r *http.Request) {
 	j := h.mgr.Get(r.URL.Query().Get("id"))
 	if j == nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	c := newWebdav(j.WebDAVURL, j.WebDAVUser, j.WebDAVPass)
-	entries, err := c.propfind(remoteDirFor(j))
+	c, err := newStorage(j.JobConfig)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	entries, err := c.list(remoteDirFor(j))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -140,8 +171,12 @@ func (h *Handlers) Download(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(snap, "/") {
 		href = remotePath(remoteDirFor(j), snap)
 	}
-	c := newWebdav(j.WebDAVURL, j.WebDAVUser, j.WebDAVPass)
-	// 这是给浏览器直接下载的,长度这里没有(要问 PROPFIND),走兜底时限。
+	c, err := newStorage(j.JobConfig)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// 浏览器直接下载时长度未知,走兜底时限。
 	rc, err := c.get(href, 0)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
