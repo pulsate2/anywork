@@ -450,6 +450,7 @@ func (d *codexDriver) turnEndLocked() {
 }
 
 // ApplySettings 运行中调整:存进 driver,下一回合 turn/start 生效(原生支持)。
+// 切到全部放行时,当前回合后续审批先由服务端代答(见 handleApproval)。
 func (d *codexDriver) ApplySettings(u SettingsUpdate) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -887,7 +888,7 @@ func (d *codexDriver) handleServerRequest(msg *jsonrpcLine) {
 	}
 }
 
-// handleApproval 落一条 permission_request,挂起等 Resolve,再回 accept/decline。
+// handleApproval 全部放行时直接代答,其余落 permission_request 等 Resolve。
 func (d *codexDriver) handleApproval(msg *jsonrpcLine) {
 	var p codexApprovalParams
 	json.Unmarshal(msg.Params, &p)
@@ -931,16 +932,20 @@ func (d *codexDriver) handleApproval(msg *jsonrpcLine) {
 		d.respond(msg.ID, map[string]any{"decision": "decline"})
 		return
 	}
-	d.approvals[reqID] = &codexApproval{ch: ch, method: msg.Method, amendment: p.Amendment}
-	d.mu.Unlock()
-
-	d.emit(Event{Kind: KindPermissionReq, Payload: &PermissionReqPayload{
-		ReqID: reqID,
-		Tool:  tool,
-		Args:  truncate(brief, 8*1024),
-	}})
-
-	code := <-ch // 0 拒 / 1 允许 / 2 本会话允许
+	code := 1 // 全部放行:仅代答本次,下一回合再应用原生权限设置。
+	if d.permMode == PermAccept {
+		d.mu.Unlock()
+	} else {
+		d.approvals[reqID] = &codexApproval{ch: ch, method: msg.Method, amendment: p.Amendment}
+		// 与审批登记一起完成,避免切换放行后结果事件先于请求事件。
+		d.emit(Event{Kind: KindPermissionReq, Payload: &PermissionReqPayload{
+			ReqID: reqID,
+			Tool:  tool,
+			Args:  truncate(brief, 8*1024),
+		}})
+		d.mu.Unlock()
+		code = <-ch // 0 拒 / 1 允许 / 2 本会话允许
+	}
 
 	var result any
 	if msg.Method == "item/permissions/requestApproval" {

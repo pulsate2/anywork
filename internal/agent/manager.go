@@ -743,9 +743,8 @@ func (m *Manager) Settings(sessionID string, u SettingsUpdate) (*Session, error,
 	}
 	// 切到全部放行:当前回合立即兑现,不等重启 —— 挂着的询问直接代答
 	// (Approve 落 permission_result,屏上的审批卡正常收掉);后续询问由
-	// driver 内存开关代答(claude,见 claudeDriver.ApplySettings)。重启
-	// 后由 Start 按 accept 重新置位 autoAllow(走 stdio 由服务端代答,
-	// 不再用 bypassPermissions/IS_SANDBOX,免得落进沙箱少一批工具)。
+	// driver 按新模式代答(claude/codex/pi)。下一回合再应用原生设置:
+	// codex 随 turn/start 下发,claude 重启后继续走 stdio 服务端代答。
 	if u.PermissionMode == PermAccept {
 		for _, p := range ls.driver.PendingRequests() {
 			_ = m.Approve(sessionID, p.ReqID, true, false) // 已答复/已失效:跳过
