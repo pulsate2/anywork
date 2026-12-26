@@ -8,6 +8,7 @@ import { api, type SysInfo, type ProcInfo, type BackupJob, type BackupS3Config, 
 import { useWorkspaceStore } from '@/stores/workspace'
 import { snapTime, snapRel } from '@/utils/snapshot'
 import DirTreePicker from '@/components/DirTreePicker.vue'
+import RuntimeSettings from '@/components/RuntimeSettings.vue'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -1030,6 +1031,9 @@ onUnmounted(() => {
             <pre class="cf-log" aria-live="polite">{{ cfLogs.length ? [...cfLogs].reverse().join('\n') : '暂无启动日志' }}</pre>
           </section>
         </div>
+      </n-tab-pane>
+      <n-tab-pane name="runtime" tab="启动与终端" display-directive="if">
+        <runtime-settings />
       </n-tab-pane>
     </n-tabs>
 

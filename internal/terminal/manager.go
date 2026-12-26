@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ type Manager struct {
 	Root string
 	// ReadOnly 只读模式禁止创建/写入。
 	ReadOnly bool
+	// Environment is read for every new session; existing sessions keep their environment.
+	Environment func() (map[string]string, error)
 }
 
 func NewManager(root string, readonly bool) *Manager {
@@ -75,8 +78,15 @@ func (m *Manager) Create(dir, shell string, cols, rows int, limits Limits, autoC
 		shell = defaultShell()
 	}
 
+	var overrides map[string]string
+	if m.Environment != nil {
+		overrides, err = m.Environment()
+		if err != nil {
+			return nil, fmt.Errorf("读取终端初始环境变量失败: %w", err)
+		}
+	}
 	id := newID()
-	s := NewSession(id, dir, shell, sessionEnv(), cols, rows)
+	s := NewSession(id, dir, shell, mergeSessionEnv(os.Environ(), overrides, runtime.GOOS == "windows"), cols, rows)
 	// 限额要在 start 之前建好:Linux 靠包装命令在 exec 前入组,晚一步 shell
 	// 的 rc 就已经跑在限制外了。建不起来直接失败 —— 用户明确要求了上限,
 	// 悄悄给一个不受限的会话是更坏的结果。
@@ -117,13 +127,34 @@ func (m *Manager) SetAutoClose(id string, d time.Duration) (*Summary, error) {
 // sessionEnv 会话环境 = 服务进程环境,但强制 TERM=xterm:父进程的 TERM 可能缺失
 // (Windows 服务)或是前端 xterm.js 不认的类型,TUI 程序会据此发出解析不了的转义序列。
 func sessionEnv() []string {
-	base := os.Environ()
-	env := make([]string, 0, len(base)+1)
+	return mergeSessionEnv(os.Environ(), nil, runtime.GOOS == "windows")
+}
+
+func mergeSessionEnv(base []string, overrides map[string]string, caseInsensitive bool) []string {
+	normalize := func(key string) string {
+		if caseInsensitive {
+			return strings.ToUpper(key)
+		}
+		return key
+	}
+	custom := make(map[string]bool, len(overrides))
+	keys := make([]string, 0, len(overrides))
+	for key := range overrides {
+		custom[normalize(key)] = true
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	env := make([]string, 0, len(base)+len(keys)+1)
 	for _, kv := range base {
-		if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "TERM") {
+		if k, _, ok := strings.Cut(kv, "="); ok && (strings.EqualFold(k, "TERM") || custom[normalize(k)]) {
 			continue
 		}
 		env = append(env, kv)
+	}
+	for _, key := range keys {
+		if !strings.EqualFold(key, "TERM") {
+			env = append(env, key+"="+overrides[key])
+		}
 	}
 	return append(env, "TERM=xterm")
 }

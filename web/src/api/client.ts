@@ -46,6 +46,9 @@ async function requestText(path: string): Promise<string> {
 }
 
 export const api = {
+  runtimeSettings: () => request<RuntimeSettings & { readonly: boolean }>('GET', '/api/settings/runtime'),
+  saveRuntimeSettings: (body: RuntimeSettings) => request<{ ok: boolean }>('PUT', '/api/settings/runtime', body),
+  startupStatus: () => request<StartupStatus>('GET', '/api/settings/startup'),
   cloudflareConfig: () => request<{ tokenSet: boolean; autoDownload: boolean; binaryPath: string; running: boolean; publicURL: string; externalService: boolean; source: string }>('GET', '/api/cloudflare'),
   cloudflareSave: (body: { token: string; autoDownload: boolean; binaryPath: string; clearToken?: boolean }) => request<{ ok: boolean }>('PUT', '/api/cloudflare', body),
   cloudflareStart: () => request<{ ok: boolean }>('POST', '/api/cloudflare/start'),
@@ -611,6 +614,21 @@ export interface SysInfo {
   // 裁剪前的进程总数。
   procTotal: number
   processes: ProcInfo[]
+}
+
+export interface RuntimeSettings {
+  startupCommand: string
+  terminalEnv: Record<string, string>
+}
+
+export interface StartupStatus {
+  state: 'disabled' | 'readonly' | 'pending' | 'running' | 'succeeded' | 'failed'
+  directory: string
+  log: string
+  error?: string
+  exitCode?: number
+  startedAt?: string
+  finishedAt?: string
 }
 
 // TermLimitSupport 对应后端 terminal.Support。mode: cgroup2|rlimit|job|none。

@@ -76,6 +76,10 @@ Git 的“克隆远程仓库”直接克隆到**当前选中的工作区根目�
 
 终端的“会话”窗口显示各会话正在运行的程序,打开期间每 2 秒刷新,关闭窗口或页面切到后台后停止查询。Linux/Termux 读取控制终端的前台进程组,后台作业不会覆盖显示。Windows 按 shell 子进程树识别,存在多个后台任务时可能显示其中一个子进程。会话空闲、命令结束或无法识别程序时,隐藏“运行程序”这一行。
 
+“设置 → 启动与终端”可配置服务启动命令及终端初始环境变量，配置保存到服务端数据库，刷新页面或重启后保留。启动命令在每次 AnyWork 服务启动时执行一次，保存后下次重启生效，留空禁用；命令在服务根目录中异步执行，不阻塞网页访问。Unix/Termux 使用 `sh`，Windows 优先使用 PowerShell（不加载 Profile），未安装时使用 `cmd`。该页面可查看本次执行状态、退出码及最近 64 KB 标准输出/错误输出，日志在服务重启后重置。只读模式跳过启动命令并禁止修改这些设置。
+
+终端初始环境变量在继承服务进程环境后新增或覆盖，在 Shell 启动前注入，保存后仅对新建终端生效。值按原样传入（可为空），无需加引号，不展开 `$PATH` 等变量；`TERM` 始终固定为 `xterm`，Shell 启动脚本仍可修改环境。启动命令内的 `export` 只影响该命令及其子进程，不会修改服务进程或新终端的环境；新终端所需变量请填写到“终端初始环境变量”中。
+
 全部支持 CLI flag 或环境变量(flag 优先):
 
 | Flag | 环境变量 | 默认 | 说明 |
@@ -92,7 +96,7 @@ Git 的“克隆远程仓库”直接克隆到**当前选中的工作区根目�
 | `--vapid-subject` | `LIGHTREMOTE_VAPID_SUBJECT` | `mailto:admin@localhost` | VAPID subject |
 | `--push-idle` | `LIGHTREMOTE_PUSH_IDLE` | `10` | 终端安静秒数后发"命令完成"推送;`0` 禁用 |
 
-Cloudflare Tunnel 可在设置页配置 Token,也可在启动服务前设置 `CTOKEN`(优先于页面配置)。`CTOKEN=temp` 创建临时隧道并映射当前监听端口;其他值按命名隧道 Token 运行。客户端固定使用 HTTP/2。自动下载默认开启,先查询 GitHub release API,依次尝试官方地址与 `gh-proxy.com`;API 不可用时回退到固定的 `2026.12.2` release 文件地址,再尝试对应代理地址。Windows/Linux 二进制以 `ccc`(`ccc.exe`)保存。启动时优先使用配置路径、工作目录中的 `ccc`/`cloudflared` 或 PATH 中的程序;检测到系统已有 `cloudflared` 服务时跳过下载并交由系统服务管理。设置页可关闭自动下载。
+Cloudflare Tunnel 可在设置页配置 Token,也可在启动服务前设置 `CTOKEN`(优先于页面配置)。仅在配置了非空 Token 时随服务自动启动隧道;未配置时跳过,不输出启动失败提示。`CTOKEN=temp` 创建临时隧道并映射当前监听端口;其他值按命名隧道 Token 运行。客户端固定使用 HTTP/2。自动下载默认开启,先查询 GitHub release API,依次尝试官方地址与 `gh-proxy.com`;API 不可用时回退到固定的 `2026.12.2` release 文件地址,再尝试对应代理地址。Windows/Linux 二进制以 `ccc`(`ccc.exe`)保存。启动时优先使用配置路径、工作目录中的 `ccc`/`cloudflared` 或 PATH 中的程序;检测到系统已有 `cloudflared` 服务时跳过下载并交由系统服务管理。设置页可关闭自动下载。
 
 ## 按端口查找应用
 

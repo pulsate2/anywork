@@ -40,6 +40,7 @@ import (
 	gitsvc "lightremote/internal/git"
 	"lightremote/internal/platform"
 	pushsvc "lightremote/internal/push"
+	"lightremote/internal/settings"
 	"lightremote/internal/sysmon"
 	"lightremote/internal/terminal"
 	"lightremote/internal/util"
@@ -145,6 +146,19 @@ func main() {
 		sysmon:       sysmon.New(cfg.Root, cfg.ReadOnly),
 		agent:        agent.NewHandlers(agentMgr, agentStore),
 	}
+	app.settings = settings.NewStore(database.DB)
+	bootSettings, err := app.settings.Load(context.Background())
+	if err != nil {
+		log.Printf("读取启动设置失败，跳过本次启动命令: %v", err)
+		bootSettings = settings.Config{}
+	}
+	app.startup = settings.NewStartup(bootSettings.StartupCommand, cfg.Root, cfg.ReadOnly)
+	app.terminal.Environment = func() (map[string]string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c, err := app.settings.Load(ctx)
+		return c.TerminalEnv, err
+	}
 	cfConfig := cloudflare.Config{Token: os.Getenv("CTOKEN"), AutoDownload: true}
 	if saved, err := database.DB.QueryContext(context.Background(), `SELECT value FROM settings WHERE key='cloudflare.config'`); err == nil {
 		if saved.Next() {
@@ -189,12 +203,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer app.cloudflare.Stop()
-	go func() {
-		time.Sleep(time.Second)
-		if err := app.cloudflare.Start(ctx); err != nil {
-			log.Printf("Cloudflare 隧道启动失败: %v", err)
-		}
-	}()
+	app.startup.Start(ctx)
+	if strings.TrimSpace(cfConfig.Token) != "" {
+		go func() {
+			time.Sleep(time.Second)
+			if err := app.cloudflare.Start(ctx); err != nil {
+				log.Printf("Cloudflare 隧道启动失败: %v", err)
+			}
+		}()
+	}
 	// 会话自动清理(默认关,每日自查开关):停机信号与 HTTP 同一来源。
 	app.agent.StartAutoCleanup(ctx.Done())
 	go func() {
@@ -243,6 +260,8 @@ type App struct {
 	sysmon       *sysmon.Monitor
 	agent        *agent.Handlers
 	cloudflare   *cloudflare.Manager
+	settings     *settings.Store
+	startup      *settings.Startup
 }
 
 func (a *App) routes() http.Handler {
@@ -258,6 +277,9 @@ func (a *App) routes() http.Handler {
 		pr.Use(a.auth.Middleware)
 
 		pr.Get("/api/me", a.handleMe)
+		pr.Get("/api/settings/runtime", a.handleRuntimeSettingsGet)
+		pr.Put("/api/settings/runtime", a.handleRuntimeSettingsPut)
+		pr.Get("/api/settings/startup", a.handleStartupStatus)
 		pr.Get("/api/cloudflare", a.handleCloudflareGet)
 		pr.Put("/api/cloudflare", a.handleCloudflarePut)
 		pr.Post("/api/cloudflare/start", a.handleCloudflareStart)
