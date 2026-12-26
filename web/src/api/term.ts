@@ -11,6 +11,8 @@ export interface TermSummary {
   createdAt: string
   dead: boolean
   exitCode: number
+  // 当前前台程序名;空闲、旧服务端或无法查询时可能为空。
+  program?: string
   // 实际生效的资源上限,缺省/0 = 该项没限。limitMode 是所用机制(cgroup2/rlimit/job)。
   memoryMB?: number
   cpuPercent?: number

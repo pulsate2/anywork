@@ -5,11 +5,11 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {
-  NButton, NIcon, NModal, NList, NListItem,
-  NTag, NEmpty, useMessage, NSelect, NForm, NFormItem, NInput, NInputNumber, NSwitch, NSlider, NTimePicker,
+  NButton, NIcon, NModal,
+  NEmpty, useMessage, NSelect, NForm, NFormItem, NInput, NInputNumber, NSwitch, NSlider, NTimePicker,
 } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
-import { TerminalOutline, AddOutline, PlayOutline, CopyOutline, ClipboardOutline, StarOutline, ExpandOutline, ContractOutline, KeypadOutline } from '@vicons/ionicons5'
+import { TerminalOutline, TimeOutline, AddOutline, PlayOutline, CopyOutline, ClipboardOutline, StarOutline, ExpandOutline, ContractOutline, KeypadOutline } from '@vicons/ionicons5'
 import { TermClient, type TermSummary } from '@/api/term'
 import { api, type TermLimitSupport } from '@/api/client'
 import { useWorkspaceStore, HOME_WORKSPACE_ID } from '@/stores/workspace'
@@ -137,12 +137,20 @@ const acValue = computed<number | null>({
 // autoCloseLeft 读它,模板重渲染才会被这个 tick 牵动。
 const nowTick = ref(Date.now())
 let acTicker: number | undefined
+let sessionTicker: number | undefined
 watch(showSessionList, (open) => {
   if (acTicker !== undefined) window.clearInterval(acTicker)
   acTicker = undefined
+  if (sessionTicker !== undefined) window.clearInterval(sessionTicker)
+  sessionTicker = undefined
   if (open) {
     nowTick.value = Date.now()
     acTicker = window.setInterval(() => { nowTick.value = Date.now() }, 20000)
+    // 只在查看会话时查询程序;静默运行的命令也能更新,切后台暂停请求。
+    if (client.connected) client.list()
+    sessionTicker = window.setInterval(() => {
+      if (!document.hidden && client.connected) client.list()
+    }, 2000)
   }
 })
 
@@ -821,13 +829,20 @@ function releaseActive() {
 }
 
 // 会话列表渲染。
-function sessionShortName(s: TermSummary): string {
-  // 取工作区名(路径最后一段)+ 时间。Windows 下 dir 是反斜杠形式,两种分隔符都要切。
-  const base = s.dir.split(/[/\\]/).filter(Boolean).pop() || s.dir
+function sessionDirectoryName(s: TermSummary): string {
+  // Windows 下 dir 是反斜杠形式,两种分隔符都要切。
+  return s.dir.split(/[/\\]/).filter(Boolean).pop() || s.dir
+}
+
+function sessionTime(s: TermSummary): string {
   const t = new Date(s.createdAt)
   const hh = String(t.getHours()).padStart(2, '0')
   const mm = String(t.getMinutes()).padStart(2, '0')
-  return `${base} · ${hh}:${mm}`
+  return `${hh}:${mm}`
+}
+
+function sessionShortName(s: TermSummary): string {
+  return `${sessionDirectoryName(s)} · ${sessionTime(s)}`
 }
 
 // 粘贴按钮:手机剪贴板 → 终端。
@@ -1156,6 +1171,7 @@ onUnmounted(() => {
   window.removeEventListener('focus', onResume)
   window.removeEventListener('online', onResume)
   if (acTicker !== undefined) window.clearInterval(acTicker)
+  if (sessionTicker !== undefined) window.clearInterval(sessionTicker)
   clearReconnect()
   clearSettle()
   client.close()
@@ -1241,38 +1257,54 @@ watch(fitSignal, () => applyTheme())
     <!-- 命令收藏 / 输入历史 -->
     <CommandFavorites v-model:show="showCmdModal" @fill="fillCommand" @run="runCommand" />
 
-    <!-- 会话列表抽屉 -->
-    <n-modal v-model:show="showSessionList" preset="card" title="终端会话" style="width: 92%; max-width: 420px">
-      <n-list v-if="sessions.length">
-        <n-list-item v-for="s in sessions" :key="s.id" class="sess-item">
-          <div class="sess-main" @click="attachSession(s)">
-            <div class="sess-name">
-              <span class="sess-title">{{ sessionShortName(s) }}</span>
-              <n-tag v-if="s.id === activeId" size="small" type="info" :bordered="false">当前</n-tag>
-              <n-tag v-if="s.dead" size="small" type="error" :bordered="false">结束</n-tag>
-              <n-tag v-else size="small" type="success" :bordered="false">运行中</n-tag>
-              <!-- 倒计时标签本身可点:它是最显眼的"这个会话设了定时"的信号,
-                   点它改档位比找旁边的按钮顺手。 -->
-              <n-tag v-if="!s.dead && autoCloseLeft(s)" class="sess-ac-tag" size="small" type="warning"
-                :bordered="false" title="点击修改定时关闭" @click.stop="openAutoClose(s)">
-                {{ autoCloseLeft(s) }}
-              </n-tag>
-            </div>
-            <div class="sess-dir">{{ s.dir }}</div>
-            <div v-if="limitTags(s).length" class="sess-lim">
-              <n-tag v-for="t in limitTags(s)" :key="t" size="tiny" type="warning" :bordered="false">{{ t }}</n-tag>
+    <!-- 会话列表:信息和操作分开,长路径不会挤掉定时/结束按钮。 -->
+    <n-modal v-model:show="showSessionList" preset="card" title="终端会话" class="sessions-modal" :bordered="false"
+      :header-style="{ padding: '20px 20px 16px' }" :content-style="{ padding: '0 12px 12px' }">
+      <template #header>
+        <div class="sessions-heading">
+          <span>终端会话</span>
+          <span class="sessions-count">{{ sessions.length }}</span>
+        </div>
+      </template>
+      <ul v-if="sessions.length" class="sess-list" aria-label="终端会话">
+        <li v-for="s in sessions" :key="s.id" class="sess-item" :class="{ active: s.id === activeId }">
+          <button type="button" class="sess-main" :disabled="s.dead"
+            :aria-current="s.id === activeId ? 'true' : undefined"
+            :aria-label="`切换到 ${sessionShortName(s)}`" @click="attachSession(s)">
+            <span class="sess-name">
+              <span class="sess-title" :title="sessionDirectoryName(s)">{{ sessionDirectoryName(s) }}</span>
+              <time class="sess-time" :datetime="s.createdAt" :title="new Date(s.createdAt).toLocaleString()">
+                {{ sessionTime(s) }}
+              </time>
+            </span>
+            <span v-if="!s.dead && s.program" class="sess-program" :title="`运行程序：${s.program}`">
+              <n-icon :component="TerminalOutline" :size="16" aria-hidden="true" />
+              <code>{{ s.program }}</code>
+            </span>
+            <span class="sess-dir" :title="s.dir">{{ s.dir }}</span>
+          </button>
+          <div v-if="(!s.dead && autoCloseLeft(s)) || limitTags(s).length" class="sess-details">
+            <button v-if="!s.dead && autoCloseLeft(s)" type="button" class="sess-countdown"
+              title="修改定时关闭" @click="openAutoClose(s)">
+              <n-icon :component="TimeOutline" :size="16" aria-hidden="true" />
+              {{ autoCloseLeft(s) }}
+            </button>
+            <span v-for="t in limitTags(s)" :key="t">{{ t }}</span>
+          </div>
+          <div class="sess-footer">
+            <span class="sess-status" :class="{ current: s.id === activeId && !s.dead }">
+              {{ s.dead ? '已结束' : s.id === activeId ? '当前会话' : '运行中' }}
+            </span>
+            <div class="sess-ops">
+              <n-button v-if="!s.dead" class="sess-timer" size="small" quaternary
+                :aria-label="`为 ${sessionShortName(s)} 设置定时关闭`" @click="openAutoClose(s)">定时</n-button>
+              <n-button class="sess-kill" size="small" quaternary type="error"
+                :aria-label="`结束 ${sessionShortName(s)}`" @click="killSession(s.id)">结束</n-button>
             </div>
           </div>
-          <template #suffix>
-            <div class="sess-ops">
-              <n-button v-if="!s.dead" class="sess-timer" size="tiny" quaternary
-                @click.stop="openAutoClose(s)">定时</n-button>
-              <n-button class="sess-kill" size="tiny" quaternary type="error" @click.stop="killSession(s.id)">结束</n-button>
-            </div>
-          </template>
-        </n-list-item>
-      </n-list>
-      <n-empty v-else description="暂无会话" style="padding: 24px 0" />
+        </li>
+      </ul>
+      <n-empty v-else description="暂无会话" class="sessions-empty" />
     </n-modal>
 
     <!-- 定时关闭:给某个已打开的会话设/改/取消。列表弹窗不关,生效后的新倒计时
@@ -1556,45 +1588,124 @@ watch(fitSignal, () => applyTheme())
   border-radius: var(--lr-radius);
   background: var(--lr-bg);
 }
-.sess-main { flex: 1; min-width: 0; cursor: pointer; }
-/* n-list-item 的 __main 是 flex: 1 但 min-width 仍是 auto,不清零长路径会把 suffix 里的
-   结束按钮挤出可视区。 */
-.sess-item :deep(.n-list-item__main) { min-width: 0; }
-.sess-item :deep(.n-list-item__suffix) { margin-left: 12px; }
-/* 结束/定时按钮统一给一层浅色底色:quaternary 默认是无背景纯文字,第一个会话的按钮
-   因弹窗打开时被自动聚焦而显出 hover/focus 底色,其余行没有——视觉上就参差不齐。
-   显式设相同背景(用 color-mix 让浅/深主题下都跟随主题色),让每行一致。 */
-.sess-item :deep(.sess-kill),
-.sess-item :deep(.sess-kill.n-button:hover),
-.sess-item :deep(.sess-kill.n-button:focus) {
-  background: color-mix(in srgb, var(--lr-danger) 12%, transparent);
+/* NModal 将预设卡片传送到 body,外壳不携带本组件的 scoped 属性。 */
+:global(.n-card.n-modal.sessions-modal) {
+  width: min(520px, calc(100vw - 32px));
+  border-radius: 16px;
+  background: var(--lr-bg-elevated);
+  color: var(--lr-fg);
+  line-height: 1.6;
+  line-break: strict;
 }
-.sess-item :deep(.sess-timer),
-.sess-item :deep(.sess-timer.n-button:hover),
-.sess-item :deep(.sess-timer.n-button:focus) {
-  background: color-mix(in srgb, var(--lr-fg-muted) 12%, transparent);
+.sessions-heading { display: flex; align-items: baseline; gap: 12px; font-size: 18px; font-weight: 600; }
+.sessions-count { color: var(--lr-fg-muted); font: 400 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.sess-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(65dvh, 560px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
 }
-/* 名字 + 状态标签一行摆不下时必须能折行:标签都不收缩,窄屏(还有 suffix 里
-   两颗按钮占掉的宽度)下唯一能压的就是裸文本,被挤成一字一行的竖条 —— 这行
-   就"扁"了。折行后名字带省略,标签换到下一行完整显示。 */
-.sess-name { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; font-weight: 600; }
+.sess-item {
+  position: relative;
+  flex: none;
+  min-width: 0;
+  padding: 12px 12px 8px;
+  border: 1px solid var(--lr-border);
+  border-radius: 10px;
+}
+.sess-item.active { background: color-mix(in srgb, var(--lr-accent) 4%, var(--lr-bg-elevated)); }
+.sess-item.active::before {
+  content: '';
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--lr-accent);
+}
+.sess-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.sess-main:disabled { cursor: default; }
+.sess-main:focus-visible, .sess-countdown:focus-visible {
+  outline: 2px solid var(--lr-accent);
+  outline-offset: 4px;
+}
+.sess-name { display: flex; align-items: baseline; gap: 12px; width: 100%; }
 .sess-title {
   min-width: 0;
-  max-width: 100%;
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 倒计时标签点了是改档位,不是选会话 —— 手型 + 收窄一点,免得和「运行中」挤成一坨。 */
-.sess-ac-tag { cursor: pointer; }
-.sess-ops { display: flex; align-items: center; gap: 4px; }
+.sess-time { flex: none; color: var(--lr-fg-muted); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.sess-time, .sessions-count, .sess-details { font-variant-numeric: tabular-nums; }
+.sess-program {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.sess-program .n-icon { flex: none; color: var(--lr-fg-muted); }
+.sess-program code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .sess-dir {
-  color: var(--lr-fg-muted); font-size: 12px;
-  font-family: ui-monospace, monospace;
+  width: 100%;
+  color: var(--lr-fg-muted);
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.sess-details { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; color: var(--lr-fg-muted); font-size: 12px; }
+.sess-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--lr-fg-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.sess-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.sess-status { flex: none; color: var(--lr-fg-muted); font-size: 12px; }
+.sess-status.current { color: var(--lr-accent); }
+.sess-ops { display: flex; align-items: center; gap: 4px; }
+.sess-ops :deep(.n-button) { min-width: 48px; min-height: 32px; height: 32px; padding: 0 8px; border-radius: 8px; }
+.sess-ops :deep(.sess-timer) { color: var(--lr-fg-muted); }
+.sess-ops :deep(.n-button:focus) { background-color: transparent; }
+.sess-ops :deep(.n-button:focus-visible) { outline: 2px solid var(--lr-accent); outline-offset: 2px; }
+.sessions-empty { padding: 32px 0; }
+@media (hover: hover) {
+  .sess-main:not(:disabled):hover .sess-title { color: var(--lr-accent); }
+}
+@media (pointer: coarse) {
+  .sess-ops :deep(.n-button), .sess-countdown { min-height: 44px; }
+}
 .modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
-.sess-lim { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
 
 /* 新建会话里的资源限制 */
 .lim-box { display: flex; flex-direction: column; gap: 8px; width: 100%; }

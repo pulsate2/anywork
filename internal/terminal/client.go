@@ -55,6 +55,8 @@ type Summary struct {
 	CreatedAt string `json:"createdAt"`
 	Dead      bool   `json:"dead"`
 	ExitCode  int    `json:"exitCode"`
+	// Program 当前前台程序名;空闲、无法查询或会话已退出时为空。
+	Program string `json:"program"`
 	// 以下是实际生效的资源限制,0 = 该项没限。LimitMode 是所用机制
 	// (cgroup2 / rlimit / job),前端拿它决定提示文案。
 	MemoryMB   int    `json:"memoryMB,omitempty"`

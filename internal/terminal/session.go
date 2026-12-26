@@ -362,7 +362,6 @@ func (s *Session) Dir() string { return s.dir }
 // Summary 供列表/创建响应的会话摘要。
 func (s *Session) Summary() Summary {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	sum := Summary{
 		ID:         s.id,
 		Dir:        s.dir,
@@ -377,6 +376,15 @@ func (s *Session) Summary() Summary {
 	}
 	if !s.autoCloseAt.IsZero() {
 		sum.AutoCloseAt = s.autoCloseAt.UTC().Format(time.RFC3339)
+	}
+	pid := 0
+	if !s.dead && s.cmd != nil && s.cmd.Process != nil {
+		pid = s.cmd.Process.Pid
+	}
+	s.mu.Unlock()
+	// 进程查询不占会话锁,避免磁盘/系统调用拖住终端输入输出。
+	if pid > 0 {
+		sum.Program = foregroundProgram(pid)
 	}
 	return sum
 }
