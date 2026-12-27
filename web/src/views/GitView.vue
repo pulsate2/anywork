@@ -23,6 +23,10 @@ import { parseDiff, type DiffBlock } from '@/utils/diff'
 import GitHistoryPanel from '@/components/GitHistoryPanel.vue'
 import GitChangesTree from '@/components/GitChangesTree.vue'
 import { GIT_LOG_PAGE, type GitHistoryState } from '@/utils/gitHistory'
+import {
+  emptyGitSelection, loadGitSelection, saveGitSelection, loadGitCommitStageAll,
+  saveGitCommitStageAll, type GitSelectionScope,
+} from '@/utils/gitSelection'
 import { useRoute, useRouter } from 'vue-router'
 
 const message = useMessage()
@@ -55,10 +59,21 @@ const commitMsg = ref('')
 const commitModal = ref(false)
 // 开启时 add -A；关闭时只 add 文件树中勾选的文件，再提交暂存区。
 const commitStageAll = ref(true)
+watch(repoPath, path => {
+  commitStageAll.value = loadGitCommitStageAll(path)
+}, { immediate: true })
+function updateCommitStageAll(value: boolean) {
+  commitStageAll.value = value
+  saveGitCommitStageAll(repoPath.value, value)
+}
 const committing = ref(false)
-const selectedChanges = ref<Record<string, GitEntry[]>>({})
-function updateSelection(scope: string, entries: GitEntry[]) {
-  selectedChanges.value[scope] = entries
+const selection = ref(emptyGitSelection())
+function updateSelection(scope: GitSelectionScope, entries: GitEntry[]) {
+  const paths = new Set(entries.map(e => e.path))
+  selection.value[scope] = Object.fromEntries(
+    Object.keys(selection.value[scope]).map(path => [path, paths.has(path)]),
+  )
+  saveGitSelection(repoPath.value, selection.value)
 }
 const selectedToStage = computed(() => {
   if (!status.value) return []
@@ -66,10 +81,9 @@ const selectedToStage = computed(() => {
     ['worktree', status.value.unstaged], ['untracked', status.value.untracked],
     ['conflicted', status.value.conflicted],
   ] as const
-  return [...new Set(scopes.flatMap(([scope, entries]) => {
-    const paths = new Set((selectedChanges.value[scope] || []).map(e => e.path))
-    return entries.filter(e => paths.has(e.path)).map(e => e.path)
-  }))]
+  return [...new Set(scopes.flatMap(([scope, entries]) =>
+    entries.filter(e => selection.value[scope][e.path]).map(e => e.path),
+  ))]
 })
 const commitFileCount = computed(() => {
   const st = status.value
@@ -285,6 +299,7 @@ async function load() {
       return
     }
     if (st.status === 'rejected') throw st.reason
+    selection.value = loadGitSelection(path, st.value)
     status.value = st.value
     historyRevision.value++
   } catch (e: any) {
@@ -301,6 +316,7 @@ async function reload() {
   const path = repoPath.value
   const next = await api.gitStatus(path)
   if (path !== repoPath.value) return
+  selection.value = loadGitSelection(path, next)
   status.value = next
   historyRevision.value++
 }
@@ -862,7 +878,8 @@ onUnmounted(() => { repoRequest++; askClient.close() })
 // 跟随工作区切换。
 watch(() => store.currentPath, (p) => {
   repoPath.value = p
-  selectedChanges.value = {}
+  status.value = null
+  selection.value = emptyGitSelection()
   // 身份是跟着仓库走的,换了仓库先清掉,别把上一个仓库的署名显示在这一个上。
   commitIdent.value = null
   historyInitialState.value = undefined
@@ -946,20 +963,24 @@ watch(() => store.currentPath, (p) => {
               <template v-if="status">
                 <GitChangesTree v-if="status.conflicted.length" :key="repoPath + ':conflicted'"
                   label="冲突" scope="conflicted" :entries="status.conflicted"
+                  :selection="selection.conflicted"
                   @selection-change="updateSelection('conflicted', $event)"
                   @open="goFile('worktree', $event.path)"
                   @restore="restoreGroup($event, 'all', '所选冲突')" />
                 <GitChangesTree v-if="status.staged.length" :key="repoPath + ':staged'"
                   label="已暂存的更改" scope="staged" :entries="status.staged"
+                  :selection="selection.staged" @selection-change="updateSelection('staged', $event)"
                   @open="goFile('staged', $event.path)" @view="viewDiff('staged')"
                   @stage="stageFiles" @restore="restoreGroup($event, 'all', '所选已暂存更改')" />
                 <GitChangesTree v-if="status.unstaged.length" :key="repoPath + ':worktree'"
                   label="更改" scope="worktree" :entries="status.unstaged"
+                  :selection="selection.worktree"
                   @selection-change="updateSelection('worktree', $event)"
                   @open="goFile('worktree', $event.path)" @view="viewDiff('worktree')"
                   @stage="stageFiles" @restore="restoreGroup($event, 'worktree', '所选更改')" />
                 <GitChangesTree v-if="status.untracked.length" :key="repoPath + ':untracked'"
                   label="未跟踪的文件" scope="untracked" :entries="status.untracked"
+                  :selection="selection.untracked"
                   @selection-change="updateSelection('untracked', $event)"
                   @open="goFile('untracked', $event.path)"
                   @stage="stageFiles" @restore="restoreGroup($event, 'untracked', '所选未跟踪文件')" />
@@ -1000,7 +1021,7 @@ watch(() => store.currentPath, (p) => {
       <n-input v-model:value="commitMsg" type="textarea" placeholder="提交信息"
         :autosize="{ minRows: 3, maxRows: 8 }" />
       <div class="commit-stage">
-        <n-checkbox v-model:checked="commitStageAll">提交前暂存所有修改(含未跟踪文件)</n-checkbox>
+        <n-checkbox :checked="commitStageAll" @update:checked="updateCommitStageAll">提交前暂存所有修改(含未跟踪文件)</n-checkbox>
       </div>
       <div class="git-hint">
         本次将提交{{ commitFileCount }}个文件

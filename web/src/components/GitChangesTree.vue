@@ -12,6 +12,7 @@ const props = defineProps<{
   label: string
   entries: GitEntry[]
   scope: 'worktree' | 'staged' | 'untracked' | 'conflicted'
+  selection: Record<string, boolean>
 }>()
 const emit = defineEmits<{
   open: [entry: GitEntry]
@@ -30,14 +31,8 @@ interface Node {
 }
 const collapsed = ref(new Set<string>())
 const groupCollapsed = ref(false)
-const selected = ref(new Set<string>())
-let known = new Set<string>()
-// 勾选用于提交前暂存和批量操作，不立即改变索引。刷新时保留已有文件的选择。
-watch(() => props.entries, entries => {
-  selected.value = new Set(entries.filter(e => selected.value.has(e.path)
-    || (!known.has(e.path) && props.scope !== 'untracked')).map(e => e.path))
-  known = new Set(entries.map(e => e.path))
-}, { immediate: true })
+// 选择由父页面持久化，组件重建时直接恢复，不改变 Git 索引。
+const selected = computed(() => new Set(props.entries.filter(e => props.selection[e.path]).map(e => e.path)))
 
 const tree = computed(() => {
   const root: Node = { path: '', name: '', children: [], entries: [] }
@@ -80,7 +75,6 @@ const rows = computed(() => {
   return result
 })
 const picked = computed(() => props.entries.filter(e => selected.value.has(e.path)))
-watch(picked, entries => emit('selection-change', entries), { immediate: true })
 const totals = computed(() => props.entries.reduce((sum, e) => ({
   add: sum.add + Math.max(0, e.add || 0), del: sum.del + Math.max(0, e.del || 0),
 }), { add: 0, del: 0 }))
@@ -93,7 +87,7 @@ function partial(entries: GitEntry[]) {
 function select(entries: GitEntry[], value: boolean) {
   const next = new Set(selected.value)
   entries.forEach(e => value ? next.add(e.path) : next.delete(e.path))
-  selected.value = next
+  emit('selection-change', props.entries.filter(e => next.has(e.path)))
 }
 function toggle(path: string) {
   const next = new Set(collapsed.value)
