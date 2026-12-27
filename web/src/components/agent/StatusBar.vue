@@ -27,6 +27,17 @@ const props = defineProps<{
   permissionMode?: string
 }>()
 
+// claude code 同款思考动词:进入 running 时随机挑一个,回合内不再跳变。
+const VERBS = [
+  'Brewing', 'Pondering', 'Cooking', 'Vibing', 'Mulling', 'Scheming',
+  'Tinkering', 'Percolating', 'Conjuring', 'Wrangling', 'Simmering',
+  'Crunching', 'Divining', 'Marinating', 'Wizarding', 'Noodling',
+]
+const verb = ref(VERBS[0])
+watch(() => props.state, (s) => {
+  if (s === 'running') verb.value = VERBS[Math.floor(Math.random() * VERBS.length)]
+}, { immediate: true })
+
 // 思考中计时(claude code 同款动词旁的秒数):优先锚定父组件给的服务端
 // 起始时刻(刷新/重进后接着跳),没有才本地从 0 起表。等待审批/回答也算
 // 在时长里(回合没结束)。离开 running 停表不清零,最后一次时长留在文本
@@ -66,7 +77,7 @@ const status = computed(() => {
   if (props.state === 'running') {
     // 计时只在忙态显示;等审批/回答时表已停,后面那截等待时间不计(claude 同款口径)。
     const t = props.pendingAsk || props.pendingApproval ? '' : ` ${fmtElapsed(elapsed.value)}`
-    return { text: `处理中…${t}`, tone: 'busy', pulse: true }
+    return { text: `${verb.value}…${t}`, tone: 'busy', pulse: true }
   }
   // hapi 同款:进程活着就"在线"(绿),进程没了"离线"(灰,发消息可复活)。
   // idle 时带上刚结束那回合的耗时(时间线上也有 ⏱️ 行,底部这里是常驻一眼可见)。
@@ -150,7 +161,7 @@ const perm = computed(() => PERM_LABELS[props.permissionMode || ''])
       </n-popover>
     </div>
     <div class="sb-right">
-      <span v-if="model" class="sb-model">{{ model }}</span>
+      <span v-if="model" class="sb-model" :title="model">{{ model }}</span>
       <span v-if="effortLabel" class="sb-effort">{{ effortLabel }}</span>
       <span v-if="perm" class="sb-perm" :class="perm.tone">{{ perm.text }}</span>
     </div>
@@ -159,13 +170,16 @@ const perm = computed(() => PERM_LABELS[props.permissionMode || ''])
 
 <style scoped>
 .statusbar {
-  flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
-  padding: 8px 0;
-  min-height: 32px;
-  font-size: 12px; line-height: 1.6;
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 2px;
+  min-height: 22px;
+  font-size: 12px; line-height: 1.4;
+  overflow-x: auto;
 }
-.sb-left, .sb-right { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.sb-right { flex: 1 1 160px; justify-content: flex-end; }
+.sb-left, .sb-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sb-left { flex: none; }
+.sb-right { flex: 0 1 auto; justify-content: flex-end; }
+.sb-right > :not(.sb-model) { flex: none; }
 .sb-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .sb-dot.idle { background: var(--lr-ok); }
 .sb-dot.busy { background: var(--lr-accent); }
@@ -192,7 +206,7 @@ const perm = computed(() => PERM_LABELS[props.permissionMode || ''])
 .sb-ctx.warn { color: var(--lr-warn); }
 .sb-ctx.danger { color: var(--lr-danger); }
 
-.sb-model { white-space: nowrap; font-size: 11px; color: var(--lr-fg-muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.sb-model { white-space: nowrap; font-size: 11px; color: var(--lr-fg-muted); min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .sb-effort { white-space: nowrap; font-size: 11px; color: var(--lr-fg-muted); }
 .sb-perm { white-space: nowrap; font-size: 11px; }
 .sb-perm.idle { color: var(--lr-fg-muted); }
