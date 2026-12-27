@@ -30,6 +30,15 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entries)
 }
 
+func (h *Handlers) Size(w http.ResponseWriter, r *http.Request) {
+	stats, err := h.svc.DirectorySize(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		h.httpErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
 // MaxPreviewSize 文本预览的大小上限:全文读进浏览器再高亮,几 MB 就开始卡,
 // 超过一律拒绝,引导下载。编辑另有更紧的 512KB 上限(前端 MAX_EDIT)。
 const MaxPreviewSize = 5 << 20
@@ -294,7 +303,6 @@ func (h *Handlers) SqliteRows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, data)
 }
 
-
 func (h *Handlers) ExtractArchive(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Dest    string `json:"dest"`
@@ -339,6 +347,8 @@ func (h *Handlers) httpErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errEscape):
 		code = http.StatusBadRequest
 	case errors.Is(err, ErrBadQuery):
+		code = http.StatusBadRequest
+	case errors.Is(err, ErrNotDirectory):
 		code = http.StatusBadRequest
 	}
 	http.Error(w, err.Error(), code)

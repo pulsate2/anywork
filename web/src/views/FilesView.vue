@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 文件浏览:列表/读写/上传下载/搜索/压缩解压。桌面+移动自适应。
-import { ref, onMounted, onActivated, computed, watch, nextTick, h, type Component } from "vue"
+import { ref, onMounted, onActivated, onDeactivated, onBeforeUnmount, computed, watch, nextTick, h, type Component } from "vue"
 import { useRouter, useRoute } from "vue-router"
 import {
 	NButton, NIcon, NEmpty, NSpin,
@@ -13,8 +13,8 @@ import { ArrowBackOutline,
 	CloudUploadOutline, AddOutline, ArrowUpOutline, ArrowDownOutline,
 	SwapHorizontalOutline, CloseOutline, EllipsisVerticalOutline,
 	CopyOutline, ArrowForwardOutline, ClipboardOutline,
-	CheckboxOutline, ArchiveOutline, FolderOpenOutline } from "@vicons/ionicons5"
-import { api, type FsEntry, type FsOp, type FsSearchResult } from "@/api/client"
+	CheckboxOutline, ArchiveOutline, FolderOpenOutline, PieChartOutline } from "@vicons/ionicons5"
+import { api, type FsEntry, type FsOp, type FsSearchResult, type FsSizeStats } from "@/api/client"
 import { fileIcon, isArchivePath, isImagePath } from "@/utils/fileIcon"
 import { copyText } from "@/utils/clipboard"
 import { useWorkspaceStore } from "@/stores/workspace"
@@ -347,6 +347,7 @@ function rowMenu(e: FsEntry): Array<DropdownOption | DropdownDividerOption> {
 	const icon = (c: Component, color?: string) => () => h(NIcon, { component: c, color })
 	const out: Array<DropdownOption | DropdownDividerOption> = []
 	if (!e.dir) out.push({ key: "download", label: "下载", icon: icon(DownloadOutline) })
+	if (e.dir) out.push({ key: "size", label: "大小统计", icon: icon(PieChartOutline) })
 	out.push({ key: "copy-rel", label: "复制相对路径", icon: icon(ClipboardOutline) })
 	out.push({ key: "copy-abs", label: "复制绝对路径", icon: icon(ClipboardOutline) })
 	out.push({ key: "sep-1", type: "divider" })
@@ -369,6 +370,7 @@ function rowMenu(e: FsEntry): Array<DropdownOption | DropdownDividerOption> {
 
 function onRowMenu(key: string | number, e: FsEntry) {
 	if (key === "download") download(e)
+	else if (key === "size") openSizeStats(e)
 	else if (key === "copy-rel") copyPath(e, "rel")
 	else if (key === "copy-abs") copyPath(e, "abs")
 	else if (key === "rename") openRename(e)
@@ -378,6 +380,56 @@ function onRowMenu(key: string | number, e: FsEntry) {
 	else if (key === "zip") openZip([e])
 	else if (key === "delete") confirmDelete([e])
 }
+
+// ---- 文件夹大小统计 ----
+const sizeShowing = ref(false)
+const sizeTarget = ref<FsEntry | null>(null)
+const sizeStats = ref<FsSizeStats | null>(null)
+const sizeLoading = ref(false)
+const sizeError = ref("")
+let sizeController: AbortController | null = null
+
+function openSizeStats(entry: FsEntry) {
+	sizeTarget.value = entry
+	sizeShowing.value = true
+	void loadSizeStats()
+}
+
+async function loadSizeStats() {
+	if (!sizeTarget.value) return
+	sizeController?.abort()
+	const controller = new AbortController()
+	sizeController = controller
+	sizeStats.value = null
+	sizeError.value = ""
+	sizeLoading.value = true
+	try {
+		const stats = await api.fsSize(sizeTarget.value.path, controller.signal)
+		if (sizeController === controller) sizeStats.value = stats
+	} catch (e: any) {
+		if (sizeController === controller && !controller.signal.aborted) {
+			sizeError.value = e?.message || "统计失败"
+		}
+	} finally {
+		if (sizeController === controller) {
+			sizeLoading.value = false
+			sizeController = null
+		}
+	}
+}
+
+watch(sizeShowing, (showing) => {
+	if (!showing) {
+		sizeController?.abort()
+		sizeController = null
+		sizeLoading.value = false
+	}
+}, { flush: "sync" })
+function closeSizeStats() {
+	sizeShowing.value = false
+}
+onDeactivated(closeSizeStats)
+onBeforeUnmount(closeSizeStats)
 
 // ---- 复制 / 移动 ----
 // 选目标目录用的是新建工作区那套目录树,默认展开到当前目录。
@@ -819,7 +871,9 @@ watch(() => route.query.dir, () => {
 function sizeHuman(n: number) {
 	if (n < 1024) return n + " B"
 	if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB"
-	return (n / 1024 / 1024).toFixed(1) + " MB"
+	if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(1) + " MB"
+	if (n < 1024 ** 4) return (n / 1024 ** 3).toFixed(1) + " GB"
+	return (n / 1024 ** 4).toFixed(1) + " TB"
 }
 function up() {
 	if (atRoot.value) return
@@ -973,6 +1027,27 @@ function up() {
 			</div>
 			<n-empty v-else description="空目录" style="padding: 40px" />
 		</n-spin>
+		<!-- 文件夹大小统计 -->
+		<n-modal v-model:show="sizeShowing" preset="card" class="name-modal" title="大小统计">
+			<div class="transfer-src" :title="sizeTarget?.name">{{ sizeTarget?.name }}</div>
+			<div class="transfer-to">{{ sizeTarget?.path }}</div>
+			<div v-if="sizeLoading" class="size-loading" role="status">
+				<n-spin size="small" /><span>正在统计…</span>
+			</div>
+			<div v-else-if="sizeError" class="name-err" role="alert">{{ sizeError }}</div>
+			<dl v-else-if="sizeStats" class="size-stats">
+				<dt>总大小</dt><dd>{{ sizeHuman(sizeStats.size) }}</dd>
+				<dt>字节数</dt><dd>{{ sizeStats.size.toLocaleString() }} B</dd>
+				<dt>文件数</dt><dd>{{ sizeStats.files.toLocaleString() }}</dd>
+				<dt>子文件夹数</dt><dd>{{ sizeStats.dirs.toLocaleString() }}</dd>
+			</dl>
+			<template #footer>
+				<div class="modal-footer">
+					<n-button v-if="!sizeLoading" @click="loadSizeStats">重新统计</n-button>
+					<n-button @click="closeSizeStats">关闭</n-button>
+				</div>
+			</template>
+		</n-modal>
 		<!-- 上传 -->
 		<n-modal v-model:show="uploadShowing" preset="card" title="上传文件">
 			<input type="file" :multiple="true" class="file-input" @change="onFilePick" />
@@ -1144,6 +1219,10 @@ function up() {
 .fs-check { flex: none; pointer-events: none; }
 .modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
 .name-modal { width: min(420px, calc(100vw - 32px)); }
+.size-loading { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 100px; }
+.size-stats { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 16px; margin: 16px 0; }
+.size-stats dt { color: var(--lr-fg-muted); }
+.size-stats dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .dir-modal { width: min(460px, calc(100vw - 32px)); }
 .transfer-src {
 	margin-bottom: 8px; font-weight: 600;

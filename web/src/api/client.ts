@@ -87,6 +87,8 @@ export const api = {
   termLimits: () => request<TermLimitSupport>('GET', '/api/term/limits'),
   // ---- 文件操作 ----
   fsList: (path: string) => request<FsEntry[]>('GET', `/api/fs/list?path=${encodeURIComponent(path)}`),
+  fsSize: (path: string, signal?: AbortSignal) =>
+    request<FsSizeStats>('GET', `/api/fs/size?path=${encodeURIComponent(path)}`, undefined, signal),
   fsRead: (path: string) => requestText(`/api/fs/read?path=${encodeURIComponent(path)}`),
   fsWrite: (path: string, text: string) => request<{ ok: boolean }>('POST', '/api/fs/write', { path, text }),
   fsOp: (body: FsOp) => request<{ ok: boolean }>('POST', '/api/fs/op', body),
@@ -468,6 +470,12 @@ export interface FsEntry {
   mode: string
   symlink: boolean
   target?: string
+}
+
+export interface FsSizeStats {
+  size: number
+  files: number
+  dirs: number
 }
 
 export interface FsOp {

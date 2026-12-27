@@ -294,6 +294,7 @@ func (a *App) routes() http.Handler {
 
 		// 文件操作(里程碑 3)。
 		pr.Get("/api/fs/list", a.fs.List)
+		pr.Get("/api/fs/size", a.fs.Size)
 		pr.Get("/api/fs/read", a.fs.Read)
 		pr.Post("/api/fs/write", a.fs.Write)
 		pr.Post("/api/fs/upload", a.fs.Upload)
