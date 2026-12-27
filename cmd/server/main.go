@@ -70,14 +70,10 @@ func main() {
 	}
 	defer database.Close()
 
-	// 鉴权:签名密钥持久化到数据目录,重启不丢会话。
-	authStore, err := auth.New(filepath.Join(cfg.DataDir, "session.key"))
+	// 鉴权:同密码重启不丢会话,密码变更时自动使全部旧会话失效。
+	authStore, err := auth.New(filepath.Join(cfg.DataDir, "session.key"), cfg.Password)
 	if err != nil {
 		log.Fatalf("鉴权初始化: %v", err)
-	}
-	passwordHash, err := auth.HashPassword(cfg.Password)
-	if err != nil {
-		log.Fatalf("密码哈希: %v", err)
 	}
 
 	fsService := fsvc.NewService(cfg.Root, cfg.ReadOnly)
@@ -133,18 +129,17 @@ func main() {
 	}
 
 	app := &App{
-		cfg:          cfg,
-		db:           database.DB,
-		auth:         authStore,
-		passwordHash: passwordHash,
-		terminal:     terminal.NewManager(cfg.Root, cfg.ReadOnly),
-		fs:           fsvc.NewHandlers(fsService),
-		fsSvc:        fsService,
-		ai:           aiHandlers,
-		backupMgr:    backupsvc.New(database.DB, cfg.Root),
-		push:         pushHandlers,
-		sysmon:       sysmon.New(cfg.Root, cfg.ReadOnly),
-		agent:        agent.NewHandlers(agentMgr, agentStore),
+		cfg:       cfg,
+		db:        database.DB,
+		auth:      authStore,
+		terminal:  terminal.NewManager(cfg.Root, cfg.ReadOnly),
+		fs:        fsvc.NewHandlers(fsService),
+		fsSvc:     fsService,
+		ai:        aiHandlers,
+		backupMgr: backupsvc.New(database.DB, cfg.Root),
+		push:      pushHandlers,
+		sysmon:    sysmon.New(cfg.Root, cfg.ReadOnly),
+		agent:     agent.NewHandlers(agentMgr, agentStore),
 	}
 	app.settings = settings.NewStore(database.DB)
 	bootSettings, err := app.settings.Load(context.Background())
@@ -244,24 +239,23 @@ func main() {
 
 // App 汇集各服务的共享依赖。
 type App struct {
-	cfg          *config.Config
-	db           *sql.DB
-	auth         *auth.Store
-	passwordHash string
-	terminal     *terminal.Manager
-	fs           *fsvc.Handlers
-	fsSvc        *fsvc.Service
-	git          *gitsvc.Handlers
-	authWS       *gitsvc.AuthWSHandler
-	ai           *aiprofile.Handlers
-	backup       *backupsvc.Handlers
-	backupMgr    *backupsvc.Manager
-	push         *pushsvc.Handlers
-	sysmon       *sysmon.Monitor
-	agent        *agent.Handlers
-	cloudflare   *cloudflare.Manager
-	settings     *settings.Store
-	startup      *settings.Startup
+	cfg        *config.Config
+	db         *sql.DB
+	auth       *auth.Store
+	terminal   *terminal.Manager
+	fs         *fsvc.Handlers
+	fsSvc      *fsvc.Service
+	git        *gitsvc.Handlers
+	authWS     *gitsvc.AuthWSHandler
+	ai         *aiprofile.Handlers
+	backup     *backupsvc.Handlers
+	backupMgr  *backupsvc.Manager
+	push       *pushsvc.Handlers
+	sysmon     *sysmon.Monitor
+	agent      *agent.Handlers
+	cloudflare *cloudflare.Manager
+	settings   *settings.Store
+	startup    *settings.Startup
 }
 
 func (a *App) routes() http.Handler {
@@ -425,7 +419,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	token, err := a.auth.CheckLogin(ip, body.Password, a.passwordHash)
+	token, err := a.auth.CheckLogin(ip, body.Password)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return

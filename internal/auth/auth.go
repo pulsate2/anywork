@@ -1,4 +1,4 @@
-// Package auth 实现单密码鉴权:登录限速、密码验证、内存 HMAC 签名 Cookie。
+// Package auth 实现单密码鉴权:登录限速、密码验证、HMAC 签名 Cookie。
 package auth
 
 import (
@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -27,8 +29,9 @@ var ErrInvalid = errors.New("invalid credentials")
 
 // Store 持有签名密钥,负责签发/校验会话 Cookie 与密码哈希。
 type Store struct {
-	mu      sync.Mutex
-	signKey []byte // 会话签名 HMAC 密钥(内存态)
+	mu           sync.Mutex
+	signKey      []byte
+	passwordHash string
 	// 登录限速:按客户端 IP 的失败计数窗口
 	attempts map[string]*attempt
 	lockTTL  time.Duration
@@ -47,48 +50,72 @@ const (
 	fixedSignKeyLen = 32          // 签名密钥长度
 )
 
-// New 初始化签名密钥。secretFile 非空则持久化到该文件(0600),避免重启丢失会话。
-func New(secretFile string) (*Store, error) {
+type sessionSecret struct {
+	SignKey      []byte `json:"sign_key"`
+	PasswordHash string `json:"password_hash"`
+}
+
+// New 初始化密码哈希与签名密钥。secretFile 非空则持久化到该文件(0600)。
+// 同密码重启复用密钥;密码变更或从旧版密钥文件升级时轮换密钥,使旧会话失效。
+func New(secretFile, password string) (*Store, error) {
+	if password == "" {
+		return nil, errors.New("password is required")
+	}
+	if len(password) > 72 {
+		return nil, bcrypt.ErrPasswordTooLong
+	}
 	s := &Store{
-		signKey:  make([]byte, fixedSignKeyLen),
 		attempts: map[string]*attempt{},
 		lockTTL:  lockDuration,
 	}
-	if err := s.loadOrCreateKey(secretFile); err != nil {
+	if err := s.loadOrCreateKey(secretFile, password); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Store) loadOrCreateKey(secretFile string) error {
+func (s *Store) loadOrCreateKey(secretFile, password string) error {
 	if secretFile != "" {
-		if b, err := readSecret(secretFile); err == nil && len(b) == fixedSignKeyLen {
-			copy(s.signKey, b)
-		}
-	}
-	// 密钥未就绪则生成,并(在指定了文件时)落盘。
-	allZero := true
-	for _, b := range s.signKey {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
-		if _, err := rand.Read(s.signKey); err != nil {
+		b, err := os.ReadFile(secretFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if secretFile != "" {
-			if err := writeSecret(secretFile, s.signKey); err != nil {
+		// 旧版文件仅有 32 字节密钥,无法确认密码是否变更,升级时统一轮换。
+		if err == nil && len(b) != fixedSignKeyLen {
+			var saved sessionSecret
+			if err := json.Unmarshal(b, &saved); err != nil {
 				return err
 			}
+			if len(saved.SignKey) != fixedSignKeyLen {
+				return errors.New("invalid session signing key")
+			}
+			if VerifyPassword(saved.PasswordHash, password) {
+				s.signKey = saved.SignKey
+				s.passwordHash = saved.PasswordHash
+				return nil
+			}
+		}
+	}
+	var err error
+	s.passwordHash, err = HashPassword(password)
+	if err != nil {
+		return err
+	}
+	s.signKey = make([]byte, fixedSignKeyLen)
+	if _, err := rand.Read(s.signKey); err != nil {
+		return err
+	}
+	if secretFile != "" {
+		b, err := json.Marshal(sessionSecret{SignKey: s.signKey, PasswordHash: s.passwordHash})
+		if err != nil {
+			return err
+		}
+		if err := writeSecret(secretFile, b); err != nil {
+			return err
 		}
 	}
 	return nil
 }
-
-// EnsurePassword 首次启动且未提供密码时,生成随机密码并打印到日志。
-// (main 已强制要求密码,此处仅作防御)
 
 // HashPassword 生成 bcrypt 密码哈希。
 func HashPassword(password string) (string, error) {
@@ -102,11 +129,11 @@ func VerifyPassword(hash, password string) bool {
 }
 
 // CheckLogin 校验密码,并做限速。通过后签发新的签名令牌。
-func (s *Store) CheckLogin(ip, password, passwordHash string) (string, error) {
+func (s *Store) CheckLogin(ip, password string) (string, error) {
 	if !s.allow(ip) {
 		return "", ErrInvalid
 	}
-	if !VerifyPassword(passwordHash, password) {
+	if !VerifyPassword(s.passwordHash, password) {
 		s.recordFail(ip)
 		return "", ErrInvalid
 	}
@@ -146,6 +173,7 @@ func (s *Store) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || !s.valid(c.Value) {
+			http.SetCookie(w, ClearCookie())
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -260,15 +288,24 @@ func (s *Store) recordSuccess(ip string) {
 
 // ---- 密钥文件 ----
 
-var osReadFile = os.ReadFile
-var osWriteFile = func(path string, data []byte, perm os.FileMode) error {
-	return os.WriteFile(path, data, perm)
-}
-
-func readSecret(path string) ([]byte, error) {
-	return osReadFile(path)
-}
-
-func writeSecret(path string, key []byte) error {
-	return osWriteFile(path, key, 0o600)
+// 密钥与密码哈希一起原子替换,避免中断时留下不匹配的状态。
+func writeSecret(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".session-key-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		f.Close()
+		os.Remove(f.Name())
+	}()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
