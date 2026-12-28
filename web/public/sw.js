@@ -22,7 +22,7 @@ self.addEventListener('push', (event) => {
 
   const options = {
     body: data.body || '',
-    icon: '/favicon.svg',
+    icon: '/icon-192.png',
     badge: '/favicon.svg',
     tag: data.tag || 'lightremote',
     renotify: true,
