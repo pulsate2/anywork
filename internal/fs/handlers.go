@@ -278,6 +278,7 @@ func (h *Handlers) ListArchive(w http.ResponseWriter, r *http.Request) {
 
 // SqliteInfo 数据库概览:表列表 + 每表行数(预览用,只读)。
 func (h *Handlers) SqliteInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	tables, version, err := h.svc.SqliteInfo(r.URL.Query().Get("path"))
 	if err != nil {
 		h.httpErr(w, err)
@@ -288,6 +289,7 @@ func (h *Handlers) SqliteInfo(w http.ResponseWriter, r *http.Request) {
 
 // SqliteRows 某表一页行数据(预览用,只读)。
 func (h *Handlers) SqliteRows(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	limit, _ := strconv.Atoi(q.Get("limit"))

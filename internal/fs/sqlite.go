@@ -12,17 +12,14 @@ import (
 	_ "modernc.org/sqlite" // driver:纯 Go 无 CGO,预览用它只读打开
 )
 
-// sqliteQuery 只读单条 SELECT:所有 sqlite 入口共用。
-// 任何不是"一个只读 SELECT"的语句都会被驱动直接拒绝,注入在这里构造不出来。
+// sqliteQuery 使用只读连接执行预览查询;SQL 由内部构造,标识符统一转义。
 func sqliteQuery(abs, query string) (queryResult, error) {
-	// 语义:预览绝不写库。
-	// immutable 额外跳过 WAL/journal 侧车文件 —— 并发写着的库照样能读,
-	// 代价是可能读到稍旧的快照,对预览完全可以接受。
-	db, err := sql.Open("sqlite", "file:"+url.PathEscape(abs)+"?mode=ro&immutable=1")
+	// mode=ro 禁止写库,同时按 SQLite 正常的锁和 WAL 规则读取已提交数据。
+	// 不能用 immutable=1:源库可能正被写入,忽略 WAL 会漏掉已提交的行。
+	db, err := sql.Open("sqlite", "file:"+url.PathEscape(abs)+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return queryResult{}, err
 	}
-	defer db.Close()
 	rows, err := db.Query(query)
 	if err != nil {
 		db.Close()
@@ -53,8 +50,8 @@ func (q queryResult) Close() error {
 func (q queryResult) Err() error { return q.rows.Err() }
 
 // Next/Scan/Columns/NCol 是调用处用得到的 rows 便捷方法。
-func (q queryResult) Next() bool  { return q.rows.Next() }
-func (q queryResult) Scan(dest ...any) error { return q.rows.Scan(dest...) }
+func (q queryResult) Next() bool                 { return q.rows.Next() }
+func (q queryResult) Scan(dest ...any) error     { return q.rows.Scan(dest...) }
 func (q queryResult) Columns() ([]string, error) { return q.rows.Columns() }
 
 func (q queryResult) NCol() int {
@@ -119,13 +116,9 @@ func (s *Service) SqliteInfo(p string) ([]SqliteTable, int64, error) {
 	return tables, version, nil
 }
 
-// sqliteCount 数单表行数。空表走 max(rowid) 是 O(1);数不出来(空表,或
-// WITHOUT ROWID 表根本没有 rowid 列、max 直接报错)就退回 COUNT(*)。
-// 大表 COUNT(*) 全扫,超时即放弃。
+// sqliteCount 返回实际行数。max(rowid) 在删除行、自定义 ID 等情况下不等于行数。
+// 大表 COUNT(*) 可能全扫,超时即放弃。
 func sqliteCount(abs, table string) (int64, error) {
-	if n, err := sqliteScalarInt(abs, `SELECT max(rowid) FROM `+quoteIdent(table)); err == nil && n > 0 {
-		return n, nil
-	}
 	return sqliteScalarIntTimeout(abs, `SELECT count(*) FROM `+quoteIdent(table), 5)
 }
 
@@ -237,7 +230,7 @@ func (s *Service) SqliteRows(p string, opt SqliteRowsOptions) (*SqliteRows, erro
 		total = n
 	}
 
-	data := &SqliteRows{Columns: cols, Total: total}
+	data := &SqliteRows{Columns: cols, Rows: make([][]any, 0), Total: total}
 	ncol := len(cols)
 	if ncol == 0 {
 		// 列定义拿不到(理论上不会):退回驱动报的列。
