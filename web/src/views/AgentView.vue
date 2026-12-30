@@ -15,7 +15,7 @@ import {
 } from '@vicons/ionicons5'
 import { api, type AgentAskUser, type AgentAskUserResult, type AgentCompaction, type AgentEvent, type AgentPermissionReq, type AgentQueuedMsg, type AgentReasoning, type AgentResumableSession, type AgentSession, type AgentStatusPayload, type AgentStreamSnapshot, type AgentSystemInfo, type AgentToolCall, type AgentUsage } from '@/api/client'
 import { AgentWS } from '@/api/agent'
-import { renderAgentMarkdown } from '@/utils/markdown'
+import AgentMarkdown from '@/components/agent/AgentMarkdown.vue'
 import { isViewImageTool } from '@/utils/agentResources'
 import { useImmersive } from '@/utils/immersive'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -1910,10 +1910,10 @@ onBeforeUnmount(() => {
               <span>{{ copiedKey === c.key ? '已复制' : '复制' }}</span>
             </button>
           </div>
-          <div v-else-if="c.kind === 'assistant'" class="agent-plain agent-md-body" v-html="renderAgentMarkdown(c.text || '', selectedId || undefined)" />
+          <AgentMarkdown v-else-if="c.kind === 'assistant'" class="agent-plain" :text="c.text || ''" :session-id="selectedId || undefined" />
           <details v-else-if="c.kind === 'reasoning'" class="reasoning">
             <summary><n-icon :component="ChevronForwardOutline" :size="16" aria-hidden="true" /><span>思考过程{{ c.thinkMs != null ? ` · ${fmtThink(c.thinkMs)}` : '' }}</span></summary>
-            <div class="reasoning-body agent-md-body" v-html="renderAgentMarkdown(c.text || '', selectedId || undefined)" />
+            <AgentMarkdown class="reasoning-body" :text="c.text || ''" :session-id="selectedId || undefined" />
           </details>
           <ToolGroupCard v-else-if="c.kind === 'toolgroup' && c.groupCalls" :calls="c.groupCalls" @detail="detailCall = $event" />
           <ToolCallCard
@@ -1942,7 +1942,7 @@ onBeforeUnmount(() => {
           <!-- 后台通知卡:头部图标+标签,正文 markdown 渲染,Monitor 的 event 是原始日志行走等宽 pre -->
           <div v-else-if="c.kind === 'system' && c.sysinfo?.type === 'task_notification'" class="notify-card" :class="{ 'notify-failed': c.sysinfo.status === 'failed' }">
             <div class="notify-head"><n-icon :component="sysinfoIcon(c.sysinfo)" :size="16" aria-hidden="true" />{{ notifyLabel(c.sysinfo) }}</div>
-            <div v-if="notifySummary(c.sysinfo)" class="notify-body agent-md-body" v-html="renderAgentMarkdown(notifySummary(c.sysinfo), selectedId || undefined)" />
+            <AgentMarkdown v-if="notifySummary(c.sysinfo)" class="notify-body" :text="notifySummary(c.sysinfo)" :session-id="selectedId || undefined" />
             <pre v-if="c.sysinfo.event" class="notify-event">{{ c.sysinfo.event }}</pre>
           </div>
           <div v-else-if="c.kind === 'system' && c.sysinfo" class="sysline" :class="{ 'sysline-failed': c.sysinfo.type === 'api_error' && c.sysinfo.maxRetry && !c.sysinfo.retry && c.sysinfo.status !== 'retrying' }">
@@ -1955,11 +1955,11 @@ onBeforeUnmount(() => {
         <div v-if="streamThink" class="chat-row reasoning">
           <details class="reasoning" open>
             <summary><n-icon :component="ChevronForwardOutline" :size="16" aria-hidden="true" /><span>思考中 · {{ fmtThink(thinkElapsedMs) }}</span></summary>
-            <div class="reasoning-body agent-md-body" v-html="renderAgentMarkdown(streamThink, selectedId || undefined)" />
+            <AgentMarkdown class="reasoning-body" :text="streamThink" :session-id="selectedId || undefined" />
           </details>
         </div>
         <div v-if="streamText" class="chat-row assistant">
-          <div class="agent-plain agent-md-body" v-html="renderAgentMarkdown(streamText, selectedId || undefined)" />
+          <AgentMarkdown class="agent-plain" :text="streamText" :session-id="selectedId || undefined" />
         </div>
         <!-- 乐观气泡:发送中转圈,失败标 ⚠ 可重发/丢弃 -->
         <div v-for="pb in pendingBubbles" :key="pb.key" class="chat-row user">
@@ -2159,47 +2159,7 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
-<!-- 气泡里的 markdown(hljs 令牌、md-pre)经 v-html 注入,不带 scope 属性,
-     样式必须放非 scoped 块 —— 老坑,第三次遇到它了。 -->
 <style>
-.agent-md-body { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
-.agent-md-body > :first-child { margin-top: 0; }
-.agent-md-body > :last-child { margin-bottom: 0; }
-.agent-md-body p, .agent-md-body ul, .agent-md-body ol,
-.agent-md-body blockquote, .agent-md-body table { margin: 0.6em 0; }
-.agent-md-body ul, .agent-md-body ol { padding-left: 1.4em; }
-.agent-md-body h1, .agent-md-body h2, .agent-md-body h3 { margin: 1em 0 0.4em; line-height: 1.3; font-size: 1.05em; }
-.agent-md-body a { color: var(--lr-accent); }
-.agent-md-body code {
-  font-family: ui-monospace, monospace; font-size: 0.88em;
-  padding: 0.12em 0.3em; border-radius: 3px; background: rgba(127, 127, 127, .16);
-}
-.agent-md-body pre.md-pre {
-  margin: 0.6em 0; padding: 8px 10px; border-radius: 6px;
-  background: rgba(127, 127, 127, .12); overflow: auto; line-height: 1.5;
-}
-.agent-md-body pre.md-pre code {
-  padding: 0; background: none; font-size: 12px; white-space: pre; overflow-wrap: normal;
-  /* 显式等宽栈:框线字符(─│├…)在缺省回退字体里宽度不稳;
-     连字必须关 —— 有的等宽字体把 ├── 合成一个字形,ASCII 图直接错位。 */
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0;
-}
-.agent-md-body table { border-collapse: collapse; }
-.agent-md-body th, .agent-md-body td { padding: 4px 8px; border: 1px solid rgba(127, 127, 127, .28); }
-.agent-md-body blockquote {
-  margin: 0.6em 0; padding-left: 10px; border-left: 3px solid rgba(127, 127, 127, .35);
-  color: var(--lr-fg-muted);
-}
-/* hljs 令牌色,同 FilesFileView 的 .ce-body 一套 */
-.agent-md-body :where(.hljs) { color: var(--lr-fg); }
-.agent-md-body .hljs-attr, .agent-md-body .hljs-name { color: #c26; }
-.agent-md-body .hljs-comment, .agent-md-body .hljs-quote { color: var(--lr-fg-muted); font-style: italic; }
-.agent-md-body .hljs-keyword, .agent-md-body .hljs-meta { color: #a626a4; }
-.agent-md-body .hljs-string, .agent-md-body .hljs-regexp, .agent-md-body .hljs-addition { color: #3d8c3e; }
-.agent-md-body .hljs-number, .agent-md-body .hljs-literal, .agent-md-body .hljs-deletion { color: #b76b01; }
-.agent-md-body .hljs-title, .agent-md-body .hljs-built_in { color: #286983; }
-.agent-md-body .hljs-type, .agent-md-body .hljs-class { color: #4078f2; }
 /* 新建会话"恢复已有会话"下拉框的自定义选项(render-label 是脚本 h() 出来的,
    不带 scoped 属性,样式必须放非 scoped 块,同 v-html 的道理) */
 .resume-opt { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -2574,7 +2534,7 @@ onBeforeUnmount(() => {
   to { opacity: 1; transform: none; }
 }
 /* 普通聊天直接显示,不包卡片(hapi 风格):只有正文排版,没有气泡底色 */
-.agent-plain { min-width: 0; color: var(--lr-fg); }
+.agent-plain { flex: 1; min-width: 0; color: var(--lr-fg); }
 .bubble.error {
   background: rgba(220, 38, 38, .1);
   border: 1px solid rgba(220, 38, 38, .4);

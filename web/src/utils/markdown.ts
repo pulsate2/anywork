@@ -6,6 +6,27 @@ import { highlightLang } from './highlight'
 import { api } from '@/api/client'
 import { agentLocalPath, agentLocalReference } from './agentResources'
 
+const CODE_PREVIEW_LINES = 30
+
+function agentCodeBlock(block: string, source: string, index: number, expanded: boolean) {
+  // Markdown 围栏末尾的换行符不额外占一行，保留代码中的空行。
+  const count = source.split('\n').length - Number(source.endsWith('\n'))
+  const numbers = Array.from({ length: count }, (_, i) => i + 1).join('\n')
+  const toggle = count > CODE_PREVIEW_LINES
+    ? `<button type="button" class="agent-code-toggle" data-index="${index}" aria-expanded="${expanded}">
+        <span>${expanded ? '收起' : '展开'}</span>（共 ${count} 行）
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m5 9 7 7 7-7"/>
+        </svg>
+      </button>`
+    : ''
+  return `<div class="agent-code" style="--preview-lines:${CODE_PREVIEW_LINES}">
+    <div class="agent-code-bar"><button type="button" class="agent-code-copy">复制代码</button></div>
+    <div class="agent-code-body"><span class="agent-code-lines" aria-hidden="true">${numbers}</span>${block}</div>
+    ${toggle}
+  </div>\n`
+}
+
 function createMarkdown() {
   const md = new MarkdownIt({
     html: false,
@@ -14,6 +35,16 @@ function createMarkdown() {
     // 返回值以 <pre 开头时 markdown-it 不再套自己的外壳。
     highlight: (code, lang) => `<pre class="md-pre"><code>${highlightLang(code, lang)}</code></pre>`,
   })
+
+  // 按钮放在 pre 外，横向滚动时仍可见，也不会混入复制内容。
+  for (const type of ['fence', 'code_block']) {
+    const render = md.renderer.rules[type]!
+    md.renderer.rules[type] = (tokens, idx, options, env, self) => {
+      const block = render(tokens, idx, options, env, self)
+      if (!(env?.expandedBlocks instanceof Set) || !tokens[idx].content) return block
+      return agentCodeBlock(block, tokens[idx].content, idx, env.expandedBlocks.has(idx))
+    }
+  }
 
   // 外链开新标签:预览里点链接不该把整个 SPA 导航走。
   const linkOpen = md.renderer.rules.link_open
@@ -63,8 +94,8 @@ export function renderMarkdown(src: string): string {
   return md.render(src)
 }
 
-export function renderAgentMarkdown(src: string, sessionId?: string): string {
-  return sessionId ? agentMd.render(src, { sessionId }) : md.render(src)
+export function renderAgentMarkdown(src: string, sessionId?: string, expandedBlocks = new Set<number>()): string {
+  return (sessionId ? agentMd : md).render(src, { sessionId, expandedBlocks })
 }
 
 // 框线字符(含双线制):ASCII 示意图的特征。
