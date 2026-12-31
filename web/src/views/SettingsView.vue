@@ -4,11 +4,12 @@ import { ref, onMounted, onUnmounted, computed, watch, h } from 'vue'
 import { NButton, NInput, NInputNumber, NList, NListItem, NEmpty, NSpin, NModal,
   NTag, NPopconfirm, useMessage, useDialog, NTabs, NTabPane, NSwitch, NSlider, NSelect,
   NTooltip } from 'naive-ui'
-import { api, type SysInfo, type ProcInfo, type BackupJob, type BackupS3Config, type BackupSnapshot, type PushStatus } from '@/api/client'
+import { api, type SysInfo, type ResourceLimit, type ProcInfo, type BackupJob, type BackupS3Config, type BackupSnapshot, type PushStatus } from '@/api/client'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { snapTime, snapRel } from '@/utils/snapshot'
 import DirTreePicker from '@/components/DirTreePicker.vue'
 import RuntimeSettings from '@/components/RuntimeSettings.vue'
+import ResourceUsageBar from '@/components/ResourceUsageBar.vue'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -76,6 +77,25 @@ const sys = ref<SysInfo | null>(null)
 const cpuPct = computed(() => Math.max(0, Math.min(100, sys.value?.cpu.percent ?? 0)))
 // swap 可能整体缺失(机器没配 / 老版本后端没这个字段),进度条按 0 画。
 const swapPct = computed(() => Math.max(0, Math.min(100, sys.value?.swap?.usedPct ?? 0)))
+const limitLabel = computed(() => sys.value?.limits?.container ? '容器限制' : '资源限制')
+const swapLimit = computed(() => sys.value?.limits?.memorySwap ?? sys.value?.limits?.swap)
+const hasLimitUsage = computed(() => {
+  const limits = sys.value?.limits
+  return limits && [limits.cpu, limits.memory, swapLimit.value, limits.disk]
+    .some(limit => limit?.state === 'limited' && limit.usedPct !== undefined)
+})
+
+function formatLimit(limit: ResourceLimit, unit: 'cores' | 'MB' | 'GB'): string {
+  if (limit.state === 'unknown') return '无法读取'
+  if (limit.state === 'unlimited') return '未发现可见上限'
+  if (unit === 'MB') return fmtMB(limit.value)
+  return `${limit.value.toLocaleString('zh-CN', { maximumFractionDigits: 3 })} ${unit === 'cores' ? '核' : 'GB'}`
+}
+
+function formatLimitUsage(limit: ResourceLimit, unit: 'cores' | 'MB' | 'GB'): string {
+  const used = limit.used === undefined ? '—' : formatLimit({ state: 'limited', value: limit.used }, unit)
+  return `${used} / ${formatLimit(limit, unit)}${limit.usedPct !== undefined ? ` (${limit.usedPct}%)` : ''}`
+}
 
 // ---- 系统面板实时刷新 ----
 // 只在"系统"标签页可见时轮询:切走或页面进后台就停,不给服务器和手机电池添活。
@@ -815,39 +835,56 @@ onUnmounted(() => {
             :disabled="!sysAuto" style="width:88px" />
           <n-button size="tiny" quaternary @click="restartSys">刷新</n-button>
           <span class="sys-spacer" />
+          <n-tag v-if="sys?.limits?.container" size="small" :bordered="false">容器环境</n-tag>
           <span v-if="sysErr" class="sys-err">{{ sysErr }}</span>
           <span v-else-if="sys" class="hint">采样窗口 {{ sys.sampleMs }}ms</span>
         </div>
 
+        <div v-if="hasLimitUsage" class="sys-legend">
+          <span><i class="sys-legend-system" />系统使用率</span>
+          <span><i class="sys-legend-limit" />限制已使用</span>
+        </div>
         <div v-if="sys" class="sys-grid">
           <div class="sys-card">
             <h4>CPU</h4>
-            <div class="bar"><div class="bar-fill" :style="{ width: cpuPct + '%' }" /></div>
+            <ResourceUsageBar :percent="cpuPct" :limit="sys.limits?.cpu" />
             <div class="sys-line">
               {{ sys.cpu.percent < 0 ? '使用率不可用' : `使用率: ${sys.cpu.percent.toFixed(0)}%` }}
               · 核数: {{ sys.cpu.cores }}
               <template v-if="sys.cpu.load > 0"> · 负载: {{ sys.cpu.load.toFixed(2) }}</template>
             </div>
+            <div v-if="sys.limits?.cpu.state === 'limited'" class="sys-line sys-limit">
+              {{ limitLabel }}：{{ formatLimitUsage(sys.limits.cpu, 'cores') }}
+            </div>
           </div>
           <div class="sys-card">
             <h4>内存</h4>
-            <div class="bar"><div class="bar-fill" :style="{ width: Math.min(100, sys.memory.usedPct) + '%' }" /></div>
+            <ResourceUsageBar :percent="sys.memory.usedPct" :limit="sys.limits?.memory" />
             <div class="sys-line">{{ sys.memory.usedMB }} MB / {{ sys.memory.totalMB }} MB ({{ sys.memory.usedPct }}%)</div>
+            <div v-if="sys.limits?.memory.state === 'limited'" class="sys-line sys-limit">
+              {{ limitLabel }}：{{ formatLimitUsage(sys.limits.memory, 'MB') }}
+            </div>
           </div>
           <div class="sys-card">
             <h4>Swap</h4>
-            <div class="bar"><div class="bar-fill" :style="{ width: swapPct + '%' }" /></div>
+            <ResourceUsageBar :percent="swapPct" :limit="swapLimit" />
             <!-- 没配 swap 时说明"未启用":有没有交换区本身就是要看的信息,
                  显示成 0 MB / 0 MB 会让人以为是采集失败。 -->
             <div v-if="sys.swap?.totalMB" class="sys-line">
               {{ sys.swap.usedMB }} MB / {{ sys.swap.totalMB }} MB ({{ sys.swap.usedPct }}%)
             </div>
             <div v-else class="sys-line">未启用</div>
+            <div v-if="swapLimit?.state === 'limited'" class="sys-line sys-limit">
+              {{ limitLabel }}<template v-if="sys.limits?.memorySwap">（内存 + Swap 合计）</template>：{{ formatLimitUsage(swapLimit, 'MB') }}
+            </div>
           </div>
           <div class="sys-card">
             <h4>磁盘</h4>
-            <div class="bar"><div class="bar-fill" :style="{ width: Math.min(100, sys.disk.usedPct) + '%' }" /></div>
+            <ResourceUsageBar :percent="sys.disk.usedPct" :limit="sys.limits?.disk" />
             <div class="sys-line">{{ sys.disk.usedGB }} GB / {{ sys.disk.totalGB }} GB ({{ sys.disk.usedPct }}%)</div>
+            <div v-if="sys.limits?.disk.state === 'limited'" class="sys-line sys-limit">
+              {{ limitLabel }}：{{ formatLimitUsage(sys.limits.disk, 'GB') }}
+            </div>
           </div>
         </div>
         <n-empty v-else description="系统信息不可用" style="padding:30px" />
@@ -1195,9 +1232,13 @@ h2 { font-size: 20px; margin: 0 0 8px; }
 .sys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .sys-card { border: 1px solid var(--lr-border, #eee); border-radius: 8px; padding: 12px; }
 .sys-card h4 { margin: 0 0 8px; font-size: 14px; }
-.bar { height: 8px; background: #eef0f4; border-radius: 4px; overflow: hidden; margin-bottom: 8px; }
-.bar-fill { height: 100%; background: var(--lr-primary, #2563eb); border-radius: 4px; }
+.sys-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; font-size: 12px; color: var(--lr-fg-muted); }
+.sys-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sys-legend i { width: 12px; height: 4px; border-radius: 2px; }
+.sys-legend-system { background: var(--lr-primary, #2563eb); }
+.sys-legend-limit { background: #d97706; }
 .sys-line { font-size: 12px; color: var(--lr-fg-muted); }
+.sys-limit { margin-top: 6px; }
 .sys-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .sys-spacer { flex: 1; }
 .sys-err { color: #d03050; font-size: 12px; }

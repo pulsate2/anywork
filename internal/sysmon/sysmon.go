@@ -28,10 +28,33 @@ const (
 
 // Info 机器概览。字段名与旧 /api/sysinfo 保持一致,前端无需适配。
 type Info struct {
-	CPU    CPU    `json:"cpu"`
-	Memory Memory `json:"memory"`
-	Swap   Swap   `json:"swap"`
-	Disk   Disk   `json:"disk"`
+	CPU    CPU             `json:"cpu"`
+	Memory Memory          `json:"memory"`
+	Swap   Swap            `json:"swap"`
+	Disk   Disk            `json:"disk"`
+	Limits *ResourceLimits `json:"limits,omitempty"`
+}
+
+// ResourceLimit 区分读取失败、未设可见上限和有限配额。Value 允许为 0
+// (例如禁用 swap);CPU 单位为核,内存/Swap 为 MB,磁盘为 GB。
+type ResourceLimit struct {
+	State    string   `json:"state"` // unknown / unlimited / limited
+	Value    float64  `json:"value"`
+	Used     *float64 `json:"used,omitempty"`
+	UsedPct  *float64 `json:"usedPct,omitempty"`
+	usageKey string
+	usageNS  uint64
+	usageOK  bool
+}
+
+type ResourceLimits struct {
+	Container bool          `json:"container"`
+	CPU       ResourceLimit `json:"cpu"`
+	Memory    ResourceLimit `json:"memory"`
+	Swap      ResourceLimit `json:"swap"`
+	Disk      ResourceLimit `json:"disk"`
+	// cgroup v1 只提供内存与 swap 的合计上限,不能当成独立 swap 上限。
+	MemorySwap *ResourceLimit `json:"memorySwap,omitempty"`
 }
 
 type CPU struct {
@@ -136,10 +159,11 @@ func New(root string, readOnly bool) *Monitor {
 
 // sample 一次原始采集。所有 tick 单位随平台,只参与同平台内的减法。
 type sample struct {
-	ok    bool
-	at    time.Time
-	cpu   cpuTimes
-	procs []rawProc
+	ok     bool
+	at     time.Time
+	cpu    cpuTimes
+	procs  []rawProc
+	limits *ResourceLimits
 }
 
 // cpuTimes 整机 CPU 时间。Busy/Total 之比即使用率。
@@ -185,6 +209,7 @@ func (m *Monitor) snapshot(procLimit int, sortBy string, pids map[int]bool) Snap
 	m.prev = cur
 
 	win := cur.at.Sub(prev.at)
+	completeLimitUsage(prev.limits, cur.limits, win)
 	mem, swap := readMemory()
 	snap := Snapshot{
 		Info: Info{
@@ -192,6 +217,7 @@ func (m *Monitor) snapshot(procLimit int, sortBy string, pids map[int]bool) Snap
 			Memory: mem,
 			Swap:   swap,
 			Disk:   readDisk(m.root),
+			Limits: cur.limits,
 		},
 		SampleMs:      win.Milliseconds(),
 		ProcSupported: procSupported,
@@ -210,7 +236,27 @@ func (m *Monitor) snapshot(procLimit int, sortBy string, pids map[int]bool) Snap
 // 差值的基线,漏一次就要让下一次请求全体 0%。单次遍历只读每个进程一个文件,
 // 千把个进程也在十几毫秒量级。
 func (m *Monitor) read() sample {
-	return sample{ok: true, at: time.Now(), cpu: readCPUTimes(), procs: readProcs()}
+	return sample{ok: true, at: time.Now(), cpu: readCPUTimes(), procs: readProcs(), limits: readResourceLimits()}
+}
+
+func completeLimitUsage(prev, cur *ResourceLimits, window time.Duration) {
+	if cur == nil {
+		return
+	}
+	cpu := &cur.CPU
+	if prev != nil && window > 0 && cpu.usageOK && prev.CPU.usageOK && cpu.usageKey == prev.CPU.usageKey && cpu.usageNS >= prev.CPU.usageNS {
+		used := float64(cpu.usageNS-prev.CPU.usageNS) / float64(window)
+		cpu.Used = &used // CPU 时间 / 墙钟时间 = 已使用核数。
+	}
+	for _, limit := range []*ResourceLimit{cpu, &cur.Memory, &cur.Swap, &cur.Disk, cur.MemorySwap} {
+		if limit != nil && limit.State == "limited" && limit.Used != nil {
+			pct := 0.0
+			if limit.Value > 0 {
+				pct = round1(*limit.Used / limit.Value * 100)
+			}
+			limit.UsedPct = &pct
+		}
+	}
 }
 
 func usableWindow(prev, cur time.Time) bool {

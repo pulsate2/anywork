@@ -603,7 +603,22 @@ export interface PortLookup {
   warning?: string
 }
 
+export interface ResourceLimit {
+  state: 'unknown' | 'unlimited' | 'limited'
+  value: number
+  used?: number
+  usedPct?: number
+}
+
 export interface SysInfo {
+  limits?: {
+    container: boolean
+    cpu: ResourceLimit
+    memory: ResourceLimit
+    swap: ResourceLimit
+    disk: ResourceLimit
+    memorySwap?: ResourceLimit
+  }
   port?: PortLookup
   portFiltered?: boolean
   cpu: { load: number; cores: number; percent: number }
