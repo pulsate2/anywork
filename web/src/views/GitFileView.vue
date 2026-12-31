@@ -3,7 +3,7 @@
 // 一级(GitView 文件列表)点某文件 → 路由到本页,查询参数带 path/scope/file/ref/root。
 // 差异 = git diff 的变更片段;全文件对比 = 展开所有上下文;文件 = 版本全文。
 // 未跟踪文件无 diff,默认文件视图。
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NButton, NIcon, NSpin, NEmpty, NAlert, NTag,
@@ -12,6 +12,7 @@ import { ChevronBackOutline, GitCompareOutline, DocumentTextOutline, ReturnDownF
 import { api } from '@/api/client'
 import { parseDiff, type DiffBlock } from '@/utils/diff'
 import { highlightCode } from '@/utils/highlight'
+import { selectAllIn } from '@/utils/clipboard'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,6 +30,43 @@ const title = computed(() => file)
 // 看提交时"文件"取的是该提交里的版本(gitShow),不是工作区版本 —— 后者可能早被改过。
 type ViewMode = 'diff' | 'file'
 const mode = ref<ViewMode>(scope === 'untracked' ? 'file' : 'diff')
+const diffContentEl = ref<HTMLElement | null>(null)
+const fileContentEl = ref<HTMLElement | null>(null)
+const selectionRoot = computed(() => mode.value === 'diff' ? diffContentEl.value : fileContentEl.value)
+
+function onSelectAll(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || event.key.toLowerCase() !== 'a') return
+  const target = event.target
+  if (target instanceof HTMLElement && (target.closest('input, textarea, select') || target.isContentEditable)) return
+  if (!selectionRoot.value) return
+  event.preventDefault()
+  selectAllIn(selectionRoot.value)
+}
+
+// 系统长按菜单和浏览器菜单的全选不一定触发 keydown，将越过正文的选区收回文件内。
+function constrainSelection() {
+  const root = selectionRoot.value
+  const selection = window.getSelection()
+  if (!root || !selection || selection.isCollapsed || !selection.rangeCount) return
+  const range = selection.getRangeAt(0)
+  if (root.contains(range.commonAncestorContainer) || !range.intersectsNode(root)) return
+  const bounds = document.createRange()
+  bounds.selectNodeContents(root)
+  const startOutside = range.compareBoundaryPoints(Range.START_TO_START, bounds) < 0
+  const endOutside = range.compareBoundaryPoints(Range.END_TO_END, bounds) > 0
+  if (!startOutside && !endOutside) return
+  const backwards = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset
+  const clipped = range.cloneRange()
+  if (startOutside) clipped.setStart(bounds.startContainer, bounds.startOffset)
+  if (endOutside) clipped.setEnd(bounds.endContainer, bounds.endOffset)
+  selection.setBaseAndExtent(
+    backwards ? clipped.endContainer : clipped.startContainer,
+    backwards ? clipped.endOffset : clipped.startOffset,
+    backwards ? clipped.startContainer : clipped.endContainer,
+    backwards ? clipped.startOffset : clipped.endOffset,
+  )
+}
+
 const fullFile = ref(false)
 watch(fullFile, () => {
   if (mode.value === 'diff') loadDiff()
@@ -128,11 +166,18 @@ function switchMode(next: ViewMode) {
 }
 
 onMounted(async () => {
+  document.addEventListener('keydown', onSelectAll)
+  document.addEventListener('selectionchange', constrainSelection)
   if (scope === 'untracked') {
     loadFile()
   } else {
     loadDiff()
   }
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onSelectAll)
+  document.removeEventListener('selectionchange', constrainSelection)
 })
 
 const scopeTag = computed(() => {
@@ -213,7 +258,7 @@ function goBack() {
           <n-alert v-if="diffError" type="error" :bordered="false" :title="diffError" style="margin: 8px 0" />
           <n-empty v-else-if="!diffBlock || !diffBlock.lines.length" description="该文件没有内容差异" style="padding: 24px" />
           <div v-else class="diff-scroll" :class="{ wrap: wrapping }" :style="{ '--dl-no-w': noWidth }">
-            <div class="diff-inner">
+            <div ref="diffContentEl" class="diff-inner">
               <div v-for="(l, i) in diffRows" :key="i" class="dl" :class="l.kind">
                 <span class="dl-no">{{ l.kind === 'hunk' ? '@@' : (l.no ?? '') }}</span>
                 <span class="dl-sign" aria-hidden="true">{{ l.sign }}</span>
@@ -231,7 +276,7 @@ function goBack() {
         <n-alert v-if="fileError" type="error" :bordered="false" :title="fileError" style="margin: 8px 0" />
         <div v-else-if="fileContent !== ''" class="file-body" :class="{ wrap: wrapping }">
           <!-- 代码高亮:v-html 渲染 hljs 产出的 HTML。着色令牌色由下方 .hljs-* 规则定义。 -->
-          <code v-html="highlighted"></code>
+          <code ref="fileContentEl" v-html="highlighted"></code>
         </div>
       </n-spin>
     </div>
